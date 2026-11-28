@@ -128,7 +128,7 @@
 
 <div class="row spread small muted" style="margin-top:14px"><button type="button" id="debug-on" class="warnbtn" style="display:none" title="The debug log is recording. Click for Settings."></button><span></span>
   <span class="row" style="gap:12px"><button type="button" class="linkish" id="btn-runs" title="Every print this panel started, and how it ended">Print history</button>
-  <button type="button" class="linkish" id="btn-report" title="Report a problem or request an enhancement: details to paste into a GitHub issue">Report a problem</button></span></div>
+  <button type="button" class="linkish" id="btn-report" title="Suggest something, comment, or report a problem">Feedback</button></span></div>
 
 <div id="overlay"><div id="dialog"></div></div>
 
@@ -206,10 +206,11 @@
   function loadedNote(printer, job) {
     var status = state.status[printer.id] || {}, tools = status.tools || [], notes = [];
     if (!tools.length) return "";
-    (job.filaments || []).forEach(function (f) {
+    (job.filaments || []).forEach(function (f, i) {
       var tool = tools.filter(function (x) { return x.slot === f.slot; })[0];
-      var word = slotWord(printer.model).toLowerCase();
-      if (!tool) { notes.push("<span class='warn'>no " + word + " " + f.slot + "</span>"); return; }
+      // Every toolhead adds exactly one note, so the first note starts the sentence.
+      var word = i ? slotWord(printer.model).toLowerCase() : slotWord(printer.model);
+      if (!tool) { notes.push("<span class='warn'>" + (i ? "no " : "No ") + word.toLowerCase() + " " + f.slot + "</span>"); return; }
       if (!tool.loaded) { notes.push("<span class='warn'>" + word + " " + f.slot + " reports no filament</span>"); return; }
       var differs = colorGap(tool.color, f.color) > 90 || (tool.type && f.type && tool.type.toUpperCase() !== f.type.toUpperCase());
       notes.push((differs ? "<span class='warn'>" : "<span class='muted'>") + word + " " + f.slot + " has " + swatch(tool.color) +
@@ -1344,7 +1345,22 @@
       $("r-note").textContent = done ? "Copied" : "Select the text and copy it";
     };
   }
-  $("btn-report").onclick = function () { send("report"); };
+  // ---- feedback: where to comment or suggest, and the way into a problem report ----------------
+  function feedbackDialog() {
+    showDialog("<h4>Feedback</h4>" +
+      "<p class='small' style='margin:0'><b>Suggest or comment</b></p>" +
+      "<p class='small muted' style='margin:2px 0 0'>Ideas, questions, what works, and which printers you run (and how many): comment on the Farm Send page in Orca Cloud, " +
+      "<b>cloud.orcaslicer.com</b> &rsaquo; Plugins &rsaquo; Farm Send. It decides what gets supported next. Enhancement requests can also go to " +
+      "<b>github.com/mlugo-apx/orca-farm-send/issues</b>.</p>" +
+      "<p class='small' style='margin:12px 0 0'><b>Report a problem</b></p>" +
+      "<p class='small muted' style='margin:2px 0 0'>Collects the details a GitHub issue needs, ready to paste. Nothing is sent from here.</p>" +
+      "<div class='row' style='margin-top:12px;justify-content:flex-end;gap:8px'>" +
+      "<button type='button' class='quiet' id='f-close'>Close</button>" +
+      "<button type='button' id='f-report'>Report a problem</button></div>");
+    $("f-close").onclick = hideDialog;
+    $("f-report").onclick = function () { send("report"); };
+  }
+  $("btn-report").onclick = feedbackDialog;
   $("btn-runs").onclick = function () { send("runs"); };
   // ---- print history: what the panel started and how it ended ---------------------------------
   var runsFilter = "";

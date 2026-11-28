@@ -44,7 +44,7 @@ Early release. Developed and tested on Linux with two Centauri Carbon 2s and thr
 
 Full instructions, a worked example of an order over two printer types, release notes and the source: https://github.com/mlugo-apx/orca-farm-send
 
-Found a problem, or want something added? Click **Report a problem** at the bottom of the panel and open an issue at https://github.com/mlugo-apx/orca-farm-send/issues
+Using it? Say in the comments which printers you run and how many; it decides what gets supported next. Found a problem? Click **Feedback** > **Report a problem** at the bottom of the panel and open an issue at https://github.com/mlugo-apx/orca-farm-send/issues
 
 It starts real prints. Look at the bed before you confirm.
 

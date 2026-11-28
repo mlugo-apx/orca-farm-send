@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The link at the bottom of the panel is now **Feedback**: it says where to suggest something or comment (the Farm Send page in Orca Cloud) and leads to **Report a problem** as before.
+- The loaded-roll check in the send confirmation starts with a capital ("Roll 1 has") when it is shown without the printer's name.
+
+<!-- At release: README lines that say "use Report a problem" become "Feedback > Report a problem" (held back so the README matches the released 0.5.1). -->
+
 ## 0.5.1
 
 - Send confirmation: the expected finish time has its own **Done** row instead of breaking across lines at the end of the Print row; the file size is left out there; the printer and gram total only shows when two or more printers are sent; a Centauri Carbon 2 plate says **Roll 1** (it has rolls, not toolheads), also in the library and plate rows and the loaded-roll check; a single printer's name is not repeated in front of that check.
