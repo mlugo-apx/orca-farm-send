@@ -3352,7 +3352,7 @@ SLICE_TOUCH_S = 600
 DEBUG_TAIL_LINES = 400        # newest debug log lines offered for a trouble report
 NOTICES_FILE = "farm_send_notices.json"
 JOBS_FILE = "jobs.json"       # in each window's slice folder: the plates it holds, read back after a reload
-JOB_SAVED_KEYS = ("id", "name", "captured_at", "ready", "stale", "settled", "meta", "key", "plate", "objects", "md5")
+JOB_SAVED_KEYS = ("id", "name", "captured_at", "ready", "stale", "settled", "meta", "key", "plate", "orca_plate", "objects", "md5")
 LIBRARY_DIR = "library"   # kept plates: <id>.gcode plus <id>.json describing it
 STATUS_MIN_INTERVAL = 3.0
 NEWER_CHECK_INTERVAL = 60.0    # seconds between looks for a newer installed Farm Send
@@ -3561,6 +3561,7 @@ class FarmApp:
                 job.update({"path": path, "source": "", "ready": True, "error": "", "stale": bool(entry.get("stale")),
                             "settled": bool(entry.get("settled")), "name": str(entry.get("name") or ""),
                             "plate": entry.get("plate") if isinstance(entry.get("plate"), int) else 1,
+                            "orca_plate": entry.get("orca_plate") is True,
                             "objects": entry.get("objects") if isinstance(entry.get("objects"), int) else 0,
                             "md5": entry.get("md5") if isinstance(entry.get("md5"), str) else "",
                             "captured_at": entry.get("captured_at") if isinstance(entry.get("captured_at"), (int, float)) else time.time()})
@@ -3653,11 +3654,13 @@ class FarmApp:
         # each plate's file .<process id>.<n>.gcode, but n counts every plate made this session
         # (GLOBAL_PLATE_INDEX in PartPlate.cpp), not the plate's place: after a plate was added and removed,
         # plates 1 and 2 arrived as 2 and 3 (2026-11-29). It is only the fallback.
-        if not (isinstance(plate, int) and not isinstance(plate, bool) and plate >= 1):
+        orca_plate = isinstance(plate, int) and not isinstance(plate, bool) and plate >= 1
+        if not orca_plate:
             match = re.search(r"\.(\d+)\.gcode$", os.path.basename(path), re.I)
             plate = int(match.group(1)) + 1 if match else 1
         job = {"id": uuid.uuid4().hex[:10], "source": path, "path": "", "name": name or "", "captured_at": time.time(),
-               "ready": False, "error": "", "stale": False, "meta": {}, "key": "", "plate": plate}
+               "ready": False, "error": "", "stale": False, "meta": {}, "key": "", "plate": plate,
+               "orca_plate": orca_plate}
         with self.lock:
             self.slicing = False
             # Earlier failed or still-pending captures are superseded by this slice.
@@ -3695,7 +3698,11 @@ class FarmApp:
                     job["path"], job["meta"], job["key"] = copy, meta, model_key(meta["printer_model"])
                     # The newest slice of a plate replaces the older slice of that same plate for that
                     # printer type. Other plates of the project, and other printer types, are kept.
-                    same = lambda other: other is not job and other["key"] == job["key"] and other.get("plate") == job["plate"]
+                    # A plate numbered from the file name (before 0.5.2, or when OrcaSlicer could not be asked)
+                    # may carry a wrong number, so a correctly numbered slice of that printer type replaces
+                    # it too: two plates held as 2 and 3 after Slice all of plates 1 and 2 (2026-11-29).
+                    same = lambda other: other is not job and other["key"] == job["key"] and (
+                        other.get("plate") == job["plate"] or (job.get("orca_plate") and not other.get("orca_plate")))
                     replaced += [other["path"] for other in self.jobs if same(other)]
                     self.jobs = [other for other in self.jobs if not same(other)]
                     self.chosen[job["key"]] = job["id"]            # the plate just sliced is the one the cards send
@@ -3804,6 +3811,23 @@ class FarmApp:
             self.jobs, self.slicing = [], False
         for path in paths:
             self._remove_file(path)
+        self._save_jobs()
+        self.post_state()
+
+    def plate_deleted(self, plate):
+        """Plate number `plate` (1 = the first) was deleted in OrcaSlicer: drop its slices, and number
+        the plates after it one lower, as OrcaSlicer does."""
+        if not (isinstance(plate, int) and not isinstance(plate, bool) and plate >= 1):
+            return
+        with self.lock:
+            gone = [job for job in self.jobs if job.get("plate") == plate]
+            self.jobs = [job for job in self.jobs if job.get("plate") != plate]
+            for job in self.jobs:
+                if isinstance(job.get("plate"), int) and job["plate"] > plate:
+                    job["plate"] -= 1
+        for job in gone:
+            if job.get("path"):
+                self._remove_file(job["path"])
         self._save_jobs()
         self.post_state()
 
@@ -6929,6 +6953,8 @@ class FarmSend(orca.script.ScriptPluginCapabilityBase):
                 # Preset changes are deliberately not treated as "plate changed": switching presets
                 # is exactly what happens between slicing for one printer type and the next.
                 self.app.mark_stale()
+            elif event == events.PlateDeleted:
+                self.app.plate_deleted(ctx.index + 1 if isinstance(ctx.index, int) and ctx.index >= 0 else None)
             elif event in (events.ProjectClosed, events.NewProject, events.ProjectOpened):
                 self.app.project_closed()
         except Exception:

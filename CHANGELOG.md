@@ -2,7 +2,7 @@
 
 ## 0.5.2
 
-- **Fix:** sliced plates are numbered as OrcaSlicer shows them. The number came from OrcaSlicer's temporary file name, which counts every plate made in the session, so after a plate was added and removed, plates 1 and 2 showed as 2 and 3.
+- **Fix:** sliced plates are numbered as OrcaSlicer shows them. The number came from OrcaSlicer's temporary file name, which counts every plate made in the session, so after a plate was added and removed, plates 1 and 2 showed as 2 and 3. Plates held with the old numbers are replaced by the next slice of that printer type, and deleting a plate in OrcaSlicer drops its slice and numbers the plates after it one lower.
 - **Fix:** Upload and print of a sliced plate now refuses to start on a printer that reports a different material loaded in a roll or toolhead the plate prints from (a PLA plate on Centauri Carbon 2s holding PETG started before; library and order sends already refused). The send confirmation lists such printers in its warning box, offers Upload only, and leaves out Start print when no printer could start.
 - The link at the bottom of the panel is now **Feedback**: it says where to suggest something or comment (the Farm Send page in Orca Cloud) and leads to **Report a problem** as before.
 - The loaded-roll check in the send confirmation starts with a capital ("Roll 1 has") when it is shown without the printer's name.

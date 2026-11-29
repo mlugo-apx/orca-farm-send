@@ -1425,8 +1425,15 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(sorted(view["plate"] for view in self.app.snapshot()["jobs"]), [1, 2])
         export(1, 1, U1_GCODE + "; resliced\n")                             # re-slicing plate 1 replaces plate 1 only
         self.assertEqual(sorted(view["plate"] for view in self.app.snapshot()["jobs"]), [1, 2])
-        export(7, None, U1_GCODE)                                            # not read from OrcaSlicer: the file's counter
-        self.assertIn(8, [view["plate"] for view in self.app.snapshot()["jobs"]])
+        self.app.plate_deleted(1)                                            # plate 1 deleted in OrcaSlicer: 2 becomes 1
+        self.assertEqual([view["plate"] for view in self.app.snapshot()["jobs"]], [1])
+        held = self.app.jobs[0]["path"]
+        export(7, None, U1_GCODE + "; old numbering\n")                    # not read from OrcaSlicer: the file's counter
+        self.assertEqual(sorted(view["plate"] for view in self.app.snapshot()["jobs"]), [1, 8])
+        # a correctly numbered slice replaces the badly numbered one: Slice all of 2 plates shows 2 plates
+        export(9, 1, U1_GCODE); export(10, 2, U1_GCODE + "; second plate\n")
+        self.assertEqual(sorted(view["plate"] for view in self.app.snapshot()["jobs"]), [1, 2])
+        self.assertFalse(os.path.exists(held))
 
     def test_every_plate_of_a_project_is_held(self):
         def export(plate, text):

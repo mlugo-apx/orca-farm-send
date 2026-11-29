@@ -239,6 +239,8 @@ class FarmSend(orca.script.ScriptPluginCapabilityBase):
                 # Preset changes are deliberately not treated as "plate changed": switching presets
                 # is exactly what happens between slicing for one printer type and the next.
                 self.app.mark_stale()
+            elif event == events.PlateDeleted:
+                self.app.plate_deleted(ctx.index + 1 if isinstance(ctx.index, int) and ctx.index >= 0 else None)
             elif event in (events.ProjectClosed, events.NewProject, events.ProjectOpened):
                 self.app.project_closed()
         except Exception:
