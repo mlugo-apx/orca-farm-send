@@ -226,7 +226,9 @@
     var tools = (state.status[printer.id] || {}).tools || [], word = slotWord(printer.model).toLowerCase(), out = "";
     (job.filaments || []).forEach(function (f) {
       var tool = tools.filter(function (x) { return x.slot === f.slot; })[0];
-      if (out || !tool || !tool.loaded || !tool.type || !f.type) return;
+      if (out || !tool) return;
+      if (!tool.loaded) { out = word + " " + f.slot + " reports no filament"; return; }
+      if (!tool.type || !f.type) return;
       if (tool.type.toUpperCase() !== f.type.toUpperCase())
         out = word + " " + f.slot + " holds " + esc(tool.type) + "; the plate was sliced for " + esc(f.type);
     });

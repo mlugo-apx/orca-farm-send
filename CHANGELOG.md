@@ -2,6 +2,7 @@
 
 ## 0.5.2
 
+- **Fix:** a Centauri Carbon 2 roll that is empty (the printer keeps its material and colour label) now shows as empty and a plate is not started from it. Before, every roll counted as loaded.
 - **Fix:** shared files (printers, orders, print history, bed and card notes) are saved through a temporary file of their own, so two OrcaSlicer windows saving at the same moment can no longer swap half-written files. A file that is damaged is kept aside (`<name>.damaged-<time>`) and the panel says so; a file that exists but cannot be read is never saved over with an empty one.
 - The send confirmation says when a printer reports nothing loaded, or a plate's G-code lists no filament: the material check cannot run there, and before it passed silently.
 - Filament weights show two decimals (122.65 g), as OrcaSlicer shows them.

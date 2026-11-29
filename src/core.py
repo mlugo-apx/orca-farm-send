@@ -1323,7 +1323,9 @@ def cc2_rolls(reply):
     """The rolls a CC2 reports in its Canvas unit: [{slot, color, type, loaded, canvas, tray}], slot from 1.
 
     [] when no Canvas unit is connected. The color is what was entered on the printer, from Elegoo's
-    fixed list, so it can differ from the real spool."""
+    fixed list, so it can differ from the real spool. A tray's "status" is 0 when no filament is at its
+    feeder, 1 when a roll is loaded and waiting, 2 when it feeds the extruder (read on both CC2s,
+    2026-11-29: an emptied tray keeps its type and colour, so only the status says it is empty)."""
     for unit in ((reply or {}).get("canvas_info") or {}).get("canvas_list") or []:
         if not unit.get("connected"):
             continue
@@ -1333,7 +1335,9 @@ def cc2_rolls(reply):
                 continue
             color = str(tray.get("filament_color") or "")
             rolls.append({"slot": tray["tray_id"] + 1, "color": color if re.match(r"^#[0-9A-Fa-f]{6}$", color) else "",
-                          "type": str(tray.get("filament_type") or ""), "loaded": True,
+                          "type": str(tray.get("filament_type") or ""),
+                          "name": str(tray.get("filament_name") or ""),
+                          "loaded": tray.get("status") != 0,
                           "canvas": unit.get("canvas_id", 0), "tray": tray["tray_id"]})
         return rolls
     return []

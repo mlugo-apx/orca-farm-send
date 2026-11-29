@@ -184,6 +184,18 @@ class CoreTests(unittest.TestCase):
                 with open(path) as handle:
                     self.assertEqual(json.load(handle)["orders"][0]["id"], "b")
 
+    def test_an_empty_cc2_roll_is_not_loaded_even_though_it_keeps_its_label(self):
+        # Read on CC2-2, 2026-11-29: tray 3 empty (status 0) still reported PETG "RAPID PETG" #898989.
+        reply = {"canvas_info": {"canvas_list": [{"canvas_id": 0, "connected": 1, "tray_list": [
+            {"tray_id": 0, "filament_type": "PETG", "filament_name": "RAPID PETG", "filament_color": "#000000", "status": 2},
+            {"tray_id": 1, "filament_type": "PETG", "filament_name": "RAPID PETG", "filament_color": "#FFFFFF", "status": 1},
+            {"tray_id": 2, "filament_type": "PETG", "filament_name": "RAPID PETG", "filament_color": "#898989", "status": 0}]}]}}
+        rolls = core.cc2_rolls(reply)
+        self.assertEqual([r["loaded"] for r in rolls], [True, True, False])
+        self.assertEqual(rolls[0]["name"], "RAPID PETG")
+        self.assertEqual(core.toolhead_problem(rolls, 3, "PETG"), "toolhead 3 reports no filament")
+        self.assertEqual(core.toolhead_problem(rolls, 2, "PETG"), "")
+
     def test_store_roundtrip_and_permissions(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "p.json")
