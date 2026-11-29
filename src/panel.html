@@ -183,7 +183,7 @@
   function filamentRows(job) {
     return (job.filaments || []).map(function (f) {
       return [slotWord(job.printer_model) + " " + f.slot, swatch(f.color) + esc(presetShort(f.preset || f.type || "")) +
-              (f.grams != null ? " <span class='muted'>" + esc(f.grams) + " g</span>" : "")];
+              (f.grams != null ? " <span class='muted'>" + Number(f.grams).toFixed(2) + " g</span>" : "")];
     });
   }
   function filamentLines(job) { return kv(filamentRows(job)); }
@@ -362,7 +362,7 @@
           "</div>";
       }).join("") +
       (total > 1 ? "<div class='small soft' style='margin-top:6px'>" + total + " printer" + (total === 1 ? "" : "s") +
-        (grams ? " \u00b7 " + (Math.round(grams * 10) / 10) + " g of filament" : "") + "</div>" : "");
+        (grams ? " \u00b7 " + grams.toFixed(2) + " g of filament" : "") + "</div>" : "");
     var options = "";
     if (start) {
       var anyU1 = printers.some(function (p) { return p.kind === "moonraker"; });

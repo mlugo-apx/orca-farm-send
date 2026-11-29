@@ -3869,7 +3869,7 @@ class FarmApp:
         if meta.get("time_s") is not None:
             bits.append(_short_duration(meta["time_s"]))
         if meta.get("filament_g") is not None:
-            bits.append("%.1f g" % meta["filament_g"])
+            bits.append("%.2f g" % meta["filament_g"])   # as OrcaSlicer shows it
         if meta.get("layers"):
             bits.append("%d layers" % meta["layers"])
         if meta.get("filament_type"):
@@ -4480,7 +4480,7 @@ class FarmApp:
             if entry.get("time_s") is not None:
                 bits.append(_short_duration(entry["time_s"]))
             if entry.get("filament_g") is not None:
-                bits.append("%.1f g" % entry["filament_g"])
+                bits.append("%.2f g" % entry["filament_g"])
             if entry.get("layers"):
                 bits.append("%d layers" % entry["layers"])
             views.append({"id": entry["id"], "item": entry.get("item", ""), "parts": entry.get("parts") or 0,
@@ -5340,7 +5340,7 @@ PANEL_HTML = r"""<style>
   function filamentRows(job) {
     return (job.filaments || []).map(function (f) {
       return [slotWord(job.printer_model) + " " + f.slot, swatch(f.color) + esc(presetShort(f.preset || f.type || "")) +
-              (f.grams != null ? " <span class='muted'>" + esc(f.grams) + " g</span>" : "")];
+              (f.grams != null ? " <span class='muted'>" + Number(f.grams).toFixed(2) + " g</span>" : "")];
     });
   }
   function filamentLines(job) { return kv(filamentRows(job)); }
@@ -5519,7 +5519,7 @@ PANEL_HTML = r"""<style>
           "</div>";
       }).join("") +
       (total > 1 ? "<div class='small soft' style='margin-top:6px'>" + total + " printer" + (total === 1 ? "" : "s") +
-        (grams ? " \u00b7 " + (Math.round(grams * 10) / 10) + " g of filament" : "") + "</div>" : "");
+        (grams ? " \u00b7 " + grams.toFixed(2) + " g of filament" : "") + "</div>" : "");
     var options = "";
     if (start) {
       var anyU1 = printers.some(function (p) { return p.kind === "moonraker"; });

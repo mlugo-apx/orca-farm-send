@@ -538,7 +538,7 @@ class FarmApp:
         if meta.get("time_s") is not None:
             bits.append(_short_duration(meta["time_s"]))
         if meta.get("filament_g") is not None:
-            bits.append("%.1f g" % meta["filament_g"])
+            bits.append("%.2f g" % meta["filament_g"])   # as OrcaSlicer shows it
         if meta.get("layers"):
             bits.append("%d layers" % meta["layers"])
         if meta.get("filament_type"):
@@ -1149,7 +1149,7 @@ class FarmApp:
             if entry.get("time_s") is not None:
                 bits.append(_short_duration(entry["time_s"]))
             if entry.get("filament_g") is not None:
-                bits.append("%.1f g" % entry["filament_g"])
+                bits.append("%.2f g" % entry["filament_g"])
             if entry.get("layers"):
                 bits.append("%d layers" % entry["layers"])
             views.append({"id": entry["id"], "item": entry.get("item", ""), "parts": entry.get("parts") or 0,
