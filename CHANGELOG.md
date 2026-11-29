@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix:** Upload and print of a sliced plate now refuses to start on a printer that reports a different material loaded in a roll or toolhead the plate prints from (a PLA plate on Centauri Carbon 2s holding PETG started before; library and order sends already refused). The send confirmation lists such printers in its warning box, offers Upload only, and leaves out Start print when no printer could start.
 - The link at the bottom of the panel is now **Feedback**: it says where to suggest something or comment (the Farm Send page in Orca Cloud) and leads to **Report a problem** as before.
 - The loaded-roll check in the send confirmation starts with a capital ("Roll 1 has") when it is shown without the printer's name.
 

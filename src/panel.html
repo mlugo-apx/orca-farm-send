@@ -218,6 +218,19 @@
     });
     return notes.length ? "<div class='small'>" + notes.join(", ") + "</div>" : "";
   }
+  // The material a printer reports in a roll or toolhead this plate prints from, when it differs from
+  // the sliced one: "roll 2 holds PETG; the plate was sliced for PLA", or "". Farm Send will not start
+  // such a plate there (2026-11-29: PLA clips started on two CC2s holding PETG).
+  function materialProblem(printer, job) {
+    var tools = (state.status[printer.id] || {}).tools || [], word = slotWord(printer.model).toLowerCase(), out = "";
+    (job.filaments || []).forEach(function (f) {
+      var tool = tools.filter(function (x) { return x.slot === f.slot; })[0];
+      if (out || !tool || !tool.loaded || !tool.type || !f.type) return;
+      if (tool.type.toUpperCase() !== f.type.toUpperCase())
+        out = word + " " + f.slot + " holds " + esc(tool.type) + "; the plate was sliced for " + esc(f.type);
+    });
+    return out;
+  }
   // ---- refresh and clock times --------------------------------------------------------------
   var refreshing = {};   // printer id -> true from a Refresh click until that printer answers
   function refresh(ids) {
@@ -318,6 +331,15 @@
       if (g.job.stale) warnings.push(esc(g.job.display_name) + ": the plate changed after this slice. Re-slice if the change matters.");
       if (g.job.post_process) warnings.push(esc(g.job.display_name) + ": post-processing scripts are not applied to this file.");
     });
+    var wrongMaterial = 0;
+    if (start) groups.forEach(function (g) {
+      g.printers.forEach(function (p) {
+        var problem = materialProblem(p, g.job);
+        if (!problem) return;
+        wrongMaterial++;
+        warnings.push(esc(p.name) + ": " + problem + ". It will not start there; slice for the loaded filament, or use Upload only.");
+      });
+    });
     var grams = 0, total = printers.length;
     var body = (warnings.length ? "<div class='box small warn' style='margin-top:8px'>" + warnings.join("<br>") + "</div>" : "") +
       groups.map(function (g) {
@@ -354,18 +376,22 @@
       (groups.length > 1 ? " Each printer gets the plate sliced for its type." : "") + "</p>" + body + options +
       (start ? "<p class='small muted'>Make sure each bed is clear.</p>" : "") +
       "<div class='dialog-actions'><button type='button' class='quiet' id='dlg-cancel'>Cancel</button>" +
-      "<button type='button' id='dlg-ok'" + (start ? " class='danger'" : "") + ">" + (start ? "Start print" : "Upload") + "</button></div>");
+      (wrongMaterial ? "<button type='button' class='quiet' id='dlg-upload'>Upload only</button>" : "") +
+      // Nothing to start when every printer holds the wrong material: Start print is not offered.
+      (wrongMaterial === total ? "" : "<button type='button' id='dlg-ok'" + (start ? " class='danger'" : "") + ">" + (start ? "Start print" : "Upload") + "</button>") + "</div>");
     $("dlg-cancel").onclick = hideDialog;
-    $("dlg-ok").onclick = function () {
+    function go(startIt) {
       var options = { bed_leveling: $("opt-level") ? $("opt-level").checked : true,
                       flow_calibrate: $("opt-flow") ? $("opt-flow").checked : false,
                       timelapse: $("opt-lapse") ? $("opt-lapse").checked : false };
-      send("send", { printer_ids: printers.map(function (p) { return p.id; }), start: start, options: options });
+      send("send", { printer_ids: printers.map(function (p) { return p.id; }), start: startIt, options: options });
       // The send is on its way: unselect those printers so the next slice does not find them still picked.
       printers.forEach(function (p) { delete selected[p.id]; });
       hideDialog();
       render();
-    };
+    }
+    if ($("dlg-ok")) $("dlg-ok").onclick = function () { go(start); };
+    if ($("dlg-upload")) $("dlg-upload").onclick = function () { go(false); };
   }
 
   function editPrinter(printer) {

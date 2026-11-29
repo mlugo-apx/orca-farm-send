@@ -882,6 +882,19 @@ class FarmApp:
                 if wrong:
                     self._set_send(printer_id, False, "Blocked: %s." % wrong, ok=False)
                     continue
+                if start:
+                    # The same check a library send makes: a plate sliced for one material must not start
+                    # on a printer that reports another loaded where the plate prints from (2026-11-29: PLA
+                    # clips started on two CC2s holding PETG). Upload only stays possible.
+                    tools = (self.status.get(printer_id) or {}).get("tools") or []
+                    problem = ""
+                    for filament in job["meta"].get("filaments") or []:
+                        problem = problem or toolhead_problem(tools, filament.get("slot"), filament.get("type"))
+                    if problem:
+                        if printer.get("kind") == KIND_CC2:
+                            problem = problem.replace("toolhead", "roll")
+                        self._set_send(printer_id, False, "Not started: %s. Slice for the loaded filament, or use Upload only." % problem, ok=False)
+                        continue
                 if job["id"] not in names:
                     # One file name per plate, fixed now so every printer of that type gets the same one.
                     meta = job["meta"]

@@ -1224,6 +1224,29 @@ class LibraryTests(unittest.TestCase):
         self.assertNotIn("notice", self.app.status[pid])
         self.assertFalse(self.app.status[pid]["needs_clearing"])
 
+    def test_a_sliced_plate_does_not_start_on_a_printer_holding_another_material(self):
+        # 2026-11-29: clips sliced for PLA started on both CC2s, which held PETG on every roll.
+        def slice_cc2(material):
+            path = write(self.tmp.name, ".1.0.gcode", CC2_GCODE.replace("filament_type = PETG;PETG", "filament_type = %s" % material))
+            self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+            job = self.app.jobs[0]
+            self.assertTrue(wait_for(lambda: job["ready"] or job["error"]))
+        pid = self.p_cc2["id"]
+        slice_cc2("PLA;PLA")
+        self._status(self.p_cc2)
+        self.app.handle({"command": "send", "printer_ids": [pid], "start": True, "options": {}})
+        sent = self.app.sends[pid]
+        self.assertFalse(sent["ok"])
+        self.assertIn("roll 2 holds PETG and the plate was sliced for PLA", sent["text"])
+        self.assertEqual(self.cc2.files, {})                       # refused before anything was uploaded
+        self.assertEqual(self.cc2.started, [])
+        self.app.handle({"command": "send", "printer_ids": [pid], "start": False, "options": {}})   # Upload only still works
+        self.assertTrue(wait_for(lambda: self.app.sends[pid].get("ok")), self.app.sends[pid])
+        self.assertEqual(self.cc2.started, [])
+        slice_cc2("PETG;PETG")                                     # the right material starts
+        self.app.handle({"command": "send", "printer_ids": [pid], "start": True, "options": {}})
+        self.assertTrue(wait_for(lambda: self.app.sends[pid].get("started")), self.app.sends[pid])
+
     def test_run_result_reads_how_a_print_ended(self):
         printing = {"state": "printing", "progress": 40}
         self.assertEqual(core.run_result(printing, {"state": "idle", "last_result": "cancelled"}), "cancelled")
