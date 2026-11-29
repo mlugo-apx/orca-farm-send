@@ -140,7 +140,7 @@ Safety rules it follows, each covered by a test:
 - The start is sent once. If the printer does not answer, Farm Send reads its status and shows it; it never sends the start again.
 - Each connection is closed properly (the printer accepts only about five at once, shared with Elegoo's app and slicers), and the status is read at most every 8 seconds.
 
-To report: turn on the debug log in **Settings** (the gear in the header), send one plate, then use **Report a problem** and add the log. Say which firmware the printer runs. Not known yet, and the log will tell: which network port the printer takes uploads on (Farm Send tries 80, then 3030), and how it reports a finished print.
+To report: turn on the debug log in **Settings** (the gear in the header), send one plate, then use **Feedback** > **Report a problem** and add the log. Say which firmware the printer runs. Not known yet, and the log will tell: which network port the printer takes uploads on (Farm Send tries 80, then 3030), and how it reports a finished print.
 
 ## Settings and the debug log
 
@@ -186,7 +186,7 @@ If you install both the Plugin Hub copy and a local file copy, only one can be a
 
 ## Reporting a problem or requesting an enhancement
 
-Open an issue at https://github.com/mlugo-apx/orca-farm-send/issues and pick the form that fits. For an enhancement, describe what you want to do and how you do it today. For a problem, click **Report a problem** at the bottom of the panel first: it collects the plugin version, your system, and each printer's model and state, ready to paste. Printer names, addresses and access codes are left out; messages can include file names, so read it before posting. Add your OrcaSlicer version, the printer's firmware version, what you clicked, and the exact message shown. For a problem that comes back, switch on the [debug log](#settings-and-the-debug-log), make it happen again, and add the log.
+Open an issue at https://github.com/mlugo-apx/orca-farm-send/issues and pick the form that fits. For an enhancement, describe what you want to do and how you do it today. For a problem, click **Feedback** at the bottom of the panel and then **Report a problem** first: it collects the plugin version, your system, and each printer's model and state, ready to paste. Printer names, addresses and access codes are left out; messages can include file names, so read it before posting. Add your OrcaSlicer version, the printer's firmware version, what you clicked, and the exact message shown. For a problem that comes back, switch on the [debug log](#settings-and-the-debug-log), make it happen again, and add the log.
 
 ## Develop
 
