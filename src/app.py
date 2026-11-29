@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
+from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_event, strip_model_suffix, validate_printer, part_name)
 # BUNDLE-STRIP-END
@@ -101,6 +101,9 @@ class FarmApp:
         self.beds = BedLog(os.path.join(storage_dir, "farm_send_beds.json"))
         self.orders = OrderBook(os.path.join(storage_dir, "farm_send_orders.json"))
         self.runs = RunLog(os.path.join(storage_dir, "farm_send_runs.json"))
+        self.starts = StartLog(os.path.join(storage_dir, "farm_send_starts.json"))
+        # The printer's own id of its newest job when its bed was last known clear (Snapmaker U1 for now).
+        self.bed_jobs = BedLog(os.path.join(storage_dir, "farm_send_bed_jobs.json"))
         self.cleaned = BedLog(os.path.join(storage_dir, "farm_send_cleaned.json"))   # last automatic cleanup per printer
         self.storage = {}         # printer id -> {count, bytes, oldest, removable, many, error}
         self._storage_at = {}
@@ -554,6 +557,7 @@ class FarmApp:
             "printer_model": meta.get("printer_model", ""), "sliced_at": _clock(job["captured_at"]),
             "post_process": bool((meta.get("post_process") or "").strip()),
             "filaments": list(meta.get("filaments") or []),
+            "nozzle": meta.get("nozzle_diameter"),
             "presets": " \u00b7 ".join(part for part in (meta.get("process_preset"), meta.get("filament_preset")) if part),
             "printers": [p["name"] for p in self.store.printers if model_matches(meta.get("printer_model"), p.get("model"))],
         }
@@ -576,7 +580,7 @@ class FarmApp:
                 job_for[printer["id"]] = match["id"] if match else None
             return {
                 "command": "state",
-                "printers": [{k: p.get(k, "") for k in ("id", "name", "kind", "address", "model", "access_code", "api_key")}
+                "printers": [dict({k: p.get(k, "") for k in ("id", "name", "kind", "address", "model", "access_code", "api_key")}, nozzle=p.get("nozzle"))
                              for p in self.store.printers],
                 "jobs": [self._job_view(job) for job in self.jobs],
                 "job_for": job_for,
@@ -737,17 +741,18 @@ class FarmApp:
     def _cmd_bed_cleared(self, message):
         """The user took the finished print off this printer's bed."""
         printer_id = message.get("id")
+        counted = None
         with self.lock:
             if self.store.get(printer_id) is None:
                 return
             self.beds.set(printer_id, False)
-            counted = None
-            if message.get("good") is not None:     # this bed held a plate of an order: how many came out good
-                try:
-                    counted = self.orders.count(printer_id, int(message.get("good")))
-                    self.runs.good(printer_id, int(message.get("good")))
-                except (TypeError, ValueError):
-                    pass
+            job = (self.status.get(printer_id) or {}).get("last_job")
+            if job:
+                self.bed_jobs.set(printer_id, job)
+            else:
+                # The printer's newest job is unknown right now: the next status read notes it afresh,
+                # instead of comparing against a job from before this clear.
+                self.bed_jobs.forget(printer_id)
             # Clearing the bed is the user saying they have seen how the print ended, so the note
             # about it leaves the card too. A printer that is free should not show its last file.
             had_note = self.notices.pop(printer_id, None) is not None
@@ -760,6 +765,20 @@ class FarmApp:
             self._save_notices()
         if status is not None:
             self.post({"command": "status", "id": printer_id, "status": status})
+        if message.get("good") is not None:
+            # This bed held a plate of an order: how many came out good. Counted after the bed is cleared (a
+            # count that fails never keeps a bed from being cleared) and outside self.lock, since it waits
+            # for the orders lock that every OrcaSlicer window shares.
+            try:
+                good = int(message.get("good"))
+            except (TypeError, ValueError):
+                good = None
+            if good is not None:
+                self.runs.good(printer_id, good)          # the print history keeps it whatever the order does
+                try:
+                    counted = self.orders.count(printer_id, good)
+                except (FarmError, OSError) as error:
+                    self._notify("error", "Farm Send: the bed is cleared, but the order's good parts were not counted: %s" % error)
         if counted is not None:
             self.post_state()
 
@@ -831,8 +850,19 @@ class FarmApp:
             self.post({"command": "form_result", "ok": False, "text": "OrcaSlicer blocked the connection. Approve the prompt and test again."})
 
     def _cmd_save_printer(self, message):
+        incoming = message.get("printer") or {}
+        # The edit form shows only some fields: keep the others (the nozzle size from the presets or the
+        # printer, test ports) instead of dropping them on every edit.
+        existing = self.store.get(incoming.get("id")) if isinstance(incoming, dict) and incoming.get("id") else None
+        if existing is not None and isinstance(incoming, dict):
+            kept = dict(existing)
+            if incoming.get("address") and host_of(str(incoming["address"])) != host_of(str(existing.get("address") or "")):
+                kept.pop("nozzle", None)      # another printer now: its nozzle size is learnt or imported afresh
+                kept.pop("nozzle_learnt", None)
+            incoming = dict(kept, **incoming)
         try:
-            printer = self.store.upsert(message.get("printer") or {})
+            with self.lock:                   # the status reads may learn a nozzle size at the same moment
+                printer = self.store.upsert(incoming)
         except FarmError as error:
             self.post({"command": "form_result", "ok": False, "text": str(error)})
             return
@@ -857,6 +887,7 @@ class FarmApp:
                 table.pop(printer_id, None)
             self.cleaned.forget(printer_id)
             self.beds.forget(printer_id)
+            self.bed_jobs.forget(printer_id)
         if had_note:
             self._save_notices()
         self.post_state()
@@ -939,7 +970,7 @@ class FarmApp:
                     tools = (self.status.get(printer_id) or {}).get("tools") or []
                     problem = ""
                     for filament in job["meta"].get("filaments") or []:
-                        problem = problem or toolhead_problem(tools, filament.get("slot"), filament.get("type"))
+                        problem = problem or toolhead_problem(tools, filament.get("slot"), filament.get("type"), filament.get("preset"))
                     if problem:
                         if printer.get("kind") == KIND_CC2:
                             problem = problem.replace("toolhead", "roll")
@@ -977,6 +1008,14 @@ class FarmApp:
     def _send_worker(self, printer, snapshot, start, options):
         printer_id, name = printer["id"], printer["name"]
         cancel = self._cancel.get(printer_id) or threading.Event()
+        order = snapshot.get("order")
+        # began: this window holds the printer's pending start. sent: the start call was made; from then on a
+        # failure that is not the printer's own refusal may have started the print (a lost answer looks the
+        # same as a connection that never opened). done: the start succeeded and the order plate was handed
+        # to confirm (which may still fail; that is reported, not retried).
+        began = sent = done = succeeded = refused = limit_failed = False
+        job = None
+        remote = ""
         try:
             if not os.path.exists(snapshot["path"]):
                 raise FarmError("That sliced plate was replaced by a newer slice. Send again.")
@@ -1003,11 +1042,21 @@ class FarmApp:
             status = client.status()
             if not can_start(status):
                 raise FarmError("Uploaded, but not started: the printer is %s." % status.get("state_text", status.get("state")).lower())
+            known, job = self.bed_jobs.get(printer_id), status.get("last_job")
+            # (job is also the baseline that tells later whether an uncertain start ran.)
+            if known and job and job != known:
+                self.beds.set(printer_id, True)
+                raise FarmError("Uploaded, but not started: %s ran a print Farm Send did not see since its bed was "
+                                "cleared. Check the bed, then click Bed cleared." % name)
+            # No other window starts on this printer meanwhile; ref and job let any window settle the order plate.
+            self.starts.begin(printer_id, remote, ref=(order or {}).get("ref"), job=job)
+            began = True
             # Which filament numbers the file prints with: a CC2 is told which roll each one uses.
             extra = {}
             if printer.get("kind") == KIND_CC1:
                 # The Centauri Carbon is told which plate is on the bed; the slicer wrote it into the file.
                 extra["bed_type"] = parse_gcode_meta(snapshot["path"]).get("bed_type") or ""
+            sent = True
             how = client.start_print(remote, dict(options or {}, filament_slots=[s for s in snapshot.get("slots") or [] if s], **extra))
             note = ""
             if how and how.startswith("roll"):
@@ -1020,7 +1069,7 @@ class FarmApp:
                     snapshot["keep"], "" if snapshot["keep"] == 1 else "s"), percent=100)
                 try:
                     kept, total = client.keep_parts(snapshot["keep"], cancelled=cancel.is_set)
-                except FarmError as error:
+                except Exception as error:      # noqa: BLE001 - any failure: the skips are unconfirmed
                     # Unconfirmed skips would print the whole plate, so stop it here.
                     try:
                         client.cancel_print()
@@ -1029,19 +1078,39 @@ class FarmApp:
                         stopped = "CANCEL IT ON THE PRINTER: it may print the whole plate."
                     raise FarmError("Could not limit the plate to %d parts (%s). %s" % (snapshot["keep"], error, stopped))
                 note = ": printing %d of %d parts%s" % (kept, total, note)
-            if snapshot.get("order"):
-                # Recorded only once the printer accepted the start, so a failed send never counts.
-                self.orders.add_plate(snapshot["order"]["id"], printer_id, name, snapshot["order"]["parts"], remote)
+                snapshot["kept"] = kept
+            if order:
+                # Reserved when the start was decided; now printing, with the count the printer kept. The print
+                # runs whatever happens to this bookkeeping, so a failure here is reported, never as a failed start.
+                done = True
+                try:
+                    self.orders.confirm(order["ref"], parts=snapshot.get("kept"), filename=remote)
+                except Exception as error:      # noqa: BLE001 - the print started; never report it as failed
+                    self._notify("error", "Farm Send: %s started, but the order could not be updated (%s). "
+                                 "Check the order's count." % (name, error))
                 self.post_state()
             self.runs.start(printer, remote, item=snapshot.get("item") or snapshot.get("name") or "", parts=snapshot.get("parts"),
                             kept=snapshot.get("keep"), source=snapshot.get("source", "sliced"),
                             toolhead=snapshot.get("toolhead"))
+            succeeded = True
             self._set_send(printer_id, False, "Started %s%s" % (label, note), ok=True, started=True, file=remote)
             self._notify("info", "Farm Send: %s started printing %s" % (name, label))
         except FarmError as error:
-            self._set_send(printer_id, False, str(error), ok=False)
-            self._notify("error", "Farm Send: %s: %s" % (name, error))
+            text = str(error)
+            # A printer's own refusal, or a check before the request, means nothing started. A part-skip
+            # that could not be confirmed cancelled the print, which may have left parts on the bed.
+            refused = isinstance(error, NotStarted) or text.startswith(("Not started", "Could not limit"))
+            limit_failed = text.startswith("Could not limit")
+            if limit_failed:
+                self.beds.set(printer_id, True)
+            elif sent and not refused:
+                # The request went out but the answer was lost: the printer may well be printing.
+                text = "%s may have started printing (%s). Check the printer. Farm Send starts nothing else there until it reports printing, or for %d minutes." % (
+                    name, text, START_PENDING_S // 60)
+            self._set_send(printer_id, False, text, ok=False)
+            self._notify("error", "Farm Send: %s: %s" % (name, text))
         except PermissionError:
+            refused = True          # OrcaSlicer itself stopped the connection: nothing reached the printer
             self._set_send(printer_id, False, BLOCKED_TEXT, ok=False)
         except FileNotFoundError:
             # A re-slice for this printer type, or closing the project, removed the copy mid-upload.
@@ -1052,6 +1121,26 @@ class FarmApp:
             debug("error", "send: %s" % debug_trace())
             self._set_send(printer_id, False, "Unexpected error: %s" % error, ok=False)
         finally:
+            uncertain = sent and not refused and not succeeded
+            try:
+                if began and not succeeded:
+                    if uncertain:
+                        # It may be printing: keep others off it. The status reads settle it, and the order
+                        # plate with it: printing this file, or a newer job that printed it = started; idle and
+                        # not having run it after START_PENDING_S = not started.
+                        self.starts.uncertain(printer_id, remote, ref=(order or {}).get("ref"), job=job)
+                    else:
+                        self.starts.clear(printer_id)        # nothing started: the printer is free again
+                if order and not done:
+                    if limit_failed:
+                        # The part-skip could not be confirmed and the print was cancelled: parts may be on
+                        # the bed, and Bed cleared asks how many came out good.
+                        self.orders.confirm(order["ref"], filename=remote)
+                    elif not uncertain:
+                        self.orders.release(order["ref"])    # nothing printed for the order
+                    self.post_state()
+            except Exception:       # noqa: BLE001 - bookkeeping must never leave the card stuck
+                debug("error", "send bookkeeping: %s" % debug_trace())
             self._cancel.pop(printer_id, None)
             self.poll(force=True, only=printer_id)
             self.check_storage(force=True, only=printer_id)
@@ -1079,7 +1168,7 @@ class FarmApp:
                     if "objects" not in entry:          # kept before part counts were recorded: count once
                         try:
                             entry["objects"] = count_objects(path)
-                            write_private(os.path.join(self.library_dir, name), json.dumps(entry, indent=1))
+                            replace_private(os.path.join(self.library_dir, name), json.dumps(entry, indent=1))
                         except OSError:
                             entry.pop("objects", None)
                     entries.append(dict(entry, path=path))
@@ -1119,7 +1208,7 @@ class FarmApp:
 
     def _save_folders(self, names):
         os.makedirs(self.library_dir, exist_ok=True)
-        write_private(os.path.join(self.library_dir, self.FOLDERS_FILE), json.dumps(sorted(set(names), key=str.lower)))
+        replace_private(os.path.join(self.library_dir, self.FOLDERS_FILE), json.dumps(sorted(set(names), key=str.lower)))
         self._library_cache = None
 
     def _move_folder(self, old, new):
@@ -1129,7 +1218,7 @@ class FarmApp:
             if self._under(entry.get("folder", ""), old):
                 saved = {k: v for k, v in entry.items() if k != "path"}
                 saved["folder"] = self.folder_path(moved(entry["folder"]))
-                write_private(os.path.join(self.library_dir, entry["id"] + ".json"), json.dumps(saved, indent=1))
+                replace_private(os.path.join(self.library_dir, entry["id"] + ".json"), json.dumps(saved, indent=1))
         self._library_cache = None
         return moved
 
@@ -1179,6 +1268,7 @@ class FarmApp:
                           "key": entry.get("key", ""), "printer_model": entry.get("printer_model", ""),
                           "summary": " \u00b7 ".join(bits), "filaments": list(entry.get("filaments") or []),
                           "presets": entry.get("presets", ""), "saved_at": entry.get("saved_at") or 0,
+                          "nozzle": entry.get("nozzle_diameter"),
                           "printers": [p["id"] for p in self.store.printers
                                        if model_matches(entry.get("printer_model"), p.get("model"))]})
         return views
@@ -1207,7 +1297,7 @@ class FarmApp:
             item, parts, folder = self._library_fields(message)
             saved = {k: v for k, v in entry.items() if k != "path"}
             saved.update(item=item, parts=parts, folder=folder)
-            write_private(os.path.join(self.library_dir, entry["id"] + ".json"), json.dumps(saved, indent=1))
+            replace_private(os.path.join(self.library_dir, entry["id"] + ".json"), json.dumps(saved, indent=1))
             self._library_cache = None
             self.post({"command": "library_result", "ok": True, "text": "Updated %s x%d." % (item, parts)})
         except FarmError as error:
@@ -1236,7 +1326,7 @@ class FarmApp:
                  "saved_at": time.time(), "size": os.path.getsize(target), "md5": file_md5(target),
                  "objects": count_objects(target)}
         # The description is written last: a plate only counts as kept once it is complete.
-        write_private(os.path.join(self.library_dir, entry_id + ".json"), json.dumps(entry, indent=1))
+        replace_private(os.path.join(self.library_dir, entry_id + ".json"), json.dumps(entry, indent=1))
         self._library_cache = None
         return entry
 
@@ -1319,7 +1409,7 @@ class FarmApp:
                             dict(message.get("options") or {}), message.get("toolhead"), keep=message.get("keep"),
                             roll=message.get("roll"))
 
-    def _library_start(self, entry, printer_ids, start, options, toolhead=None, order_id=None, keep=None, roll=None):
+    def _library_start(self, entry, printer_ids, start, options, toolhead=None, order_id=None, keep=None, roll=None, expected=None):
         """keep: print only this many parts of the plate (Snapmaker / Klipper printers; the rest are
         skipped on the printer). None or the full count prints the whole plate."""
         work = []
@@ -1363,16 +1453,16 @@ class FarmApp:
                             problem = "Not started: only a one-filament plate can be moved to another toolhead."
                         else:
                             mine["toolhead_map"] = {used[0]["slot"]: int(toolhead)}
-                            problem = toolhead_problem(tools, int(toolhead), used[0].get("type"))
+                            problem = toolhead_problem(tools, int(toolhead), used[0].get("type"), used[0].get("preset"))
                     elif roll and printer.get("kind") == KIND_CC2:
                         if len(used) != 1:
                             problem = "Not started: only a one-filament plate can be moved to another roll."
                         else:
                             mine["toolhead_map"] = {used[0]["slot"]: roll}
-                            problem = toolhead_problem(tools, roll, used[0].get("type")).replace("toolhead", "roll")
+                            problem = toolhead_problem(tools, roll, used[0].get("type"), used[0].get("preset")).replace("toolhead", "roll")
                     else:
                         for filament in used:   # printing as sliced: every toolhead it uses must be usable
-                            problem = problem or toolhead_problem(tools, filament.get("slot"), filament.get("type"))
+                            problem = problem or toolhead_problem(tools, filament.get("slot"), filament.get("type"), filament.get("preset"))
                         # A CC2's roll colors are picked from a fixed list on the printer, so they are not compared.
                         if not problem and not mine.get("any_color") and printer.get("kind") == KIND_MOONRAKER:
                             # As sliced means the sliced color. A swapped spool is caught here unless the
@@ -1400,10 +1490,24 @@ class FarmApp:
                 if fewer:
                     snapshot["keep"] = fewer
                 if order_id and start:
-                    snapshot["order"] = {"id": order_id, "parts": fewer or entry.get("parts") or 0}
+                    snapshot["order"] = {"id": order_id, "parts": fewer or entry.get("parts") or 0, "ref": uuid.uuid4().hex[:12]}
                 work.append((dict(printer), snapshot, mine))
+        reserved = 0
         for printer, snapshot, mine in work:
+            if snapshot.get("order"):
+                # The parts count as printing from now on, in every window, so Print next cannot plan
+                # them again while this plate uploads or its part count is confirmed.
+                try:
+                    self.orders.reserve(snapshot["order"]["id"], printer["id"], printer["name"],
+                                        snapshot["order"]["parts"], snapshot["order"]["ref"], expected=expected)
+                except (FarmError, OSError) as error:
+                    self._cancel.pop(printer["id"], None)
+                    self._set_send(printer["id"], False, str(error) if isinstance(error, FarmError) else
+                                   "Not started: the order could not be saved (%s)." % (error.strerror or error), ok=False)
+                    continue
+                reserved += snapshot["order"]["parts"]
             self._spawn(self._send_worker, printer, snapshot, start, mine)
+        return reserved
 
     # ---- orders: a quantity of one item, worked off plate by plate ---------------------------------
     def _order_views(self):
@@ -1449,9 +1553,10 @@ class FarmApp:
     def _cmd_save_toolhead_names(self, message):
         names = message.get("names")
         if isinstance(names, list):
-            self.orders.sync()
-            self.orders.toolhead_names = ([" ".join(str(n).split())[:20] for n in names] + [""] * 4)[:4]
-            self.orders.save()
+            try:
+                self.orders.set_toolhead_names(names)
+            except FarmError as error:
+                self._notify("error", "Farm Send: %s" % error)
         self.post_state()
 
     def _free_printers(self):
@@ -1481,6 +1586,9 @@ class FarmApp:
         entries = {e["id"]: e for e in self.library() if str(e.get("item", "")).lower() == order["item"].lower()}
         with self.lock:
             free = {p["id"] for p in self._free_printers()}
+        # What was still needed when this plan was made, lowered by each pick of the plan in turn: a
+        # reservation is refused when the order changed meanwhile (another window started parts).
+        expected = message.get("remaining") if isinstance(message.get("remaining"), int) else None
         for pick in message.get("picks") or []:
             entry = entries.get(pick.get("entry_id"))
             if entry is None or pick.get("printer_id") not in free:
@@ -1488,8 +1596,10 @@ class FarmApp:
                     self._set_send(pick["printer_id"], False, "Not started: the printer is no longer free. Plan the order again.", ok=False)
                 continue
             free.discard(pick["printer_id"])
-            self._library_start(entry, [pick["printer_id"]], True, dict(message.get("options") or {}),
-                                order.get("toolhead"), order_id=order["id"], keep=pick.get("parts"))
+            reserved = self._library_start(entry, [pick["printer_id"]], True, dict(message.get("options") or {}),
+                                           order.get("toolhead"), order_id=order["id"], keep=pick.get("parts"), expected=expected)
+            if expected is not None:
+                expected -= reserved          # only parts actually reserved; a refused pick takes none
 
     # ---- stored files and cleanup ------------------------------------------------------------------
     def check_storage(self, force=False, only=None):
@@ -1763,8 +1873,50 @@ class FarmApp:
             self.check_storage()
             self.check_newer(now)
 
+    def _settle_start(self, printer_id, status, asked_at):
+        """Settle a start noted for this printer from a status read. It took effect when the printer prints this
+        start's file, or reports a newer job that printed this file (it ran between two reads). It did not
+        happen when, after START_PENDING_S, the printer is idle and has not run this file. While the printer
+        is busy with another file, or with no file named, nothing is decided. The order plate follows."""
+        entry = self.starts.entry(printer_id)
+        if entry is None or float(entry.get("at") or 0) >= asked_at:
+            return
+        state, ref = status.get("state"), entry.get("ref")
+        ours = os.path.basename(str(entry.get("file") or ""))
+        if state in ("offline", "unknown"):
+            return
+        if state != "idle":
+            seen = status.get("filename") or ""
+            if not seen or os.path.basename(seen) != ours:
+                return          # busy with another file, or naming none (loading filament...): wait
+        elif state == "idle" and entry.get("job") and status.get("last_job") and status["last_job"] != entry["job"]:
+            seen = status.get("last_job_file") or ""      # a job ran and ended between two reads
+        else:
+            seen = None
+        # Only this start's own file counts: a print started at the screen meanwhile is not it.
+        started = bool(seen is not None and ours and os.path.basename(seen) == ours)
+        try:
+            if started:
+                if ref:
+                    self.orders.confirm(ref, filename=entry.get("file") or "")
+                    if state == "idle":
+                        self.beds.set(printer_id, True)      # it printed and ended between two reads
+                self.starts.clear(printer_id, before=asked_at)
+            elif state == "idle" and StartLog.expired(entry):
+                if ref:
+                    self.orders.release(ref)
+                self.starts.clear(printer_id, before=asked_at)
+            else:
+                return
+        except Exception:       # noqa: BLE001 - never cut a status read short; try again on the next one
+            debug("error", "settle start: %s" % debug_trace())
+            return
+        if ref:
+            self.post_state()
+
     def _status_worker(self, printer):
         printer_id = printer["id"]
+        asked_at = time.time()       # a start noted after this moment is not settled by this read
         try:
             status = make_client(printer, timeout=5).status()
         except FarmError as error:
@@ -1813,6 +1965,20 @@ class FarmApp:
             change = bed_needs_clearing(self.beds.get(printer_id), status)
             if change is not None:
                 self.beds.set(printer_id, change)
+            job = status.get("last_job")
+            if job:
+                if change is False or status.get("state") in ("printing", "paused"):
+                    # Farm Send decided the bed is clear, or sees this job running: either way it is not a
+                    # job that ran unseen (a print cancelled before it extruded leaves the bed clear).
+                    self.bed_jobs.set(printer_id, job)
+                elif not self.beds.get(printer_id):
+                    known = self.bed_jobs.get(printer_id)
+                    if known is None:
+                        self.bed_jobs.set(printer_id, job)
+                    elif known != job and status.get("state") == "idle":
+                        # A job ran that no status read saw running: the bed may hold it. Ask for Bed cleared again.
+                        self.beds.set(printer_id, True)
+                        debug("bed", "%s: a job ran unseen since the bed was cleared" % printer.get("name", ""))
             status["needs_clearing"] = status.get("state") == "idle" and bool(self.beds.get(printer_id))
             if ended:
                 self.endings[printer_id] = ended
@@ -1833,6 +1999,18 @@ class FarmApp:
                 del self.sends[printer_id]
         if stale:
             self.post({"command": "send", "id": printer_id, "send": None})
+        self._settle_start(printer_id, status, asked_at)
+        size = status.get("nozzle_size")
+        if size and (not printer.get("nozzle") or (printer.get("nozzle_learnt") and printer.get("nozzle") != size)):
+            # Learnt from the printer when the presets gave none (Snapmaker U1), so the nozzle check runs; a size
+            # learnt this way follows the printer. A size from the presets is never overwritten.
+            with self.lock:
+                known = self.store.get(printer_id)
+                if known is not None and (not known.get("nozzle") or (known.get("nozzle_learnt") and known.get("nozzle") != size)):
+                    try:
+                        self.store.upsert(dict(known, nozzle=size, nozzle_learnt=True))
+                    except (FarmError, OSError):
+                        pass
         if notes_changed:
             self._save_notices()
         if ended:

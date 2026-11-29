@@ -1,6 +1,7 @@
 """Farm Send core: printer protocols and job logic. Pure standard library, no OrcaSlicer imports,
 so it can be tested outside the slicer against real printers."""
 import base64
+import errno as errno_module
 import hashlib
 import http.client
 import json
@@ -37,6 +38,15 @@ KINDS = {KIND_CC2: "Elegoo Centauri Carbon 2 (ElegooLink)", KIND_MOONRAKER: "Moo
 
 class FarmError(Exception):
     """An error whose message is safe and useful to show to the user."""
+
+
+class NotStarted(FarmError):
+    """A start that certainly did not happen: the printer answered no, a check refused it before the
+    request, or the connection never opened. Anything else raised after a start call may have started it."""
+
+
+_NEVER_CONNECTED = {getattr(errno_module, name) for name in ("ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "EHOSTDOWN")
+                    if hasattr(errno_module, name)}
 
 
 # --------------------------------------------------------------------------------------
@@ -272,7 +282,9 @@ def http_request(url, method="GET", data=None, headers=None, timeout=6):
         raise FarmError("Cannot reach printer: timed out")
     except (OSError, http.client.HTTPException) as error:
         debug("http", "%s %s:%s%s -> %s" % (method, host, port, path, debug_trace()))
-        raise FarmError("Cannot reach printer: %s" % (getattr(error, "strerror", None) or error))
+        # Refused or unreachable means the connection never opened, so the request never left.
+        kind = NotStarted if getattr(error, "errno", None) in _NEVER_CONNECTED else FarmError
+        raise kind("Cannot reach printer: %s" % (getattr(error, "strerror", None) or error))
     finally:
         connection.close()
 
@@ -647,9 +659,9 @@ def websocket_rpc(address, method, params, timeout=20, path="/websocket"):
     except PermissionError:
         raise
     except (socket.timeout, TimeoutError):
-        raise FarmError("Cannot reach printer: timed out")
+        raise NotStarted("Cannot reach printer: timed out")       # no connection: nothing was sent
     except OSError as error:
-        raise FarmError("Cannot reach printer: %s" % (error.strerror or error))
+        raise NotStarted("Cannot reach printer: %s" % (error.strerror or error))
     try:
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         sock.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -1062,7 +1074,7 @@ class ElegooCC2:
     def status(self):
         with self._session() as session:
             out = normalize_cc2_status(session.request(CC2_GET_BASIC_INFO, {}))
-            out["tools"] = [{key: roll[key] for key in ("slot", "color", "type", "loaded")} for roll in self._rolls(session)]
+            out["tools"] = [{key: roll.get(key) for key in ("slot", "color", "type", "name", "loaded")} for roll in self._rolls(session)]
             return out
 
     def _rolls(self, session):
@@ -1223,18 +1235,25 @@ class ElegooCC2:
         }
         params = {"filename": filename, "storage_media": "local", "config": config}
         named = ""
-        with self._session() as session:
-            slots = options.get("filament_slots") or []
-            rolls = self._rolls(session) if slots else []
-            if rolls:
-                config["slot_map"] = cc2_slot_map(rolls, slots, options.get("toolhead_map"))
-                numbers = [str(row["tray_id"] + 1) for row in config["slot_map"]]
-                named = "roll%s %s" % ("" if len(numbers) == 1 else "s", ", ".join(numbers))
-            reply = session.request(CC2_START_PRINT, params, timeout=20)
-            if reply.get("error_code") == CC2_ERR_BED_MESH_MISSING:
-                config["bedlevel_force"] = True
+        asked = False      # until the start request is sent, any failure means nothing started
+        try:
+            with self._session() as session:
+                slots = options.get("filament_slots") or []
+                rolls = self._rolls(session) if slots else []
+                if rolls:
+                    config["slot_map"] = cc2_slot_map(rolls, slots, options.get("toolhead_map"))
+                    numbers = [str(row["tray_id"] + 1) for row in config["slot_map"]]
+                    named = "roll%s %s" % ("" if len(numbers) == 1 else "s", ", ".join(numbers))
+                asked = True
                 reply = session.request(CC2_START_PRINT, params, timeout=20)
-        _cc2_check(reply, "Printer refused to start the print")
+                if reply.get("error_code") == CC2_ERR_BED_MESH_MISSING:
+                    config["bedlevel_force"] = True
+                    reply = session.request(CC2_START_PRINT, params, timeout=20)
+        except FarmError as error:
+            if asked or isinstance(error, NotStarted):
+                raise
+            raise NotStarted(str(error))
+        _cc2_check(reply, "Printer refused to start the print", NotStarted)
         return named
 
 
@@ -1320,7 +1339,7 @@ def cc2_recordings(tasks):
 
 
 def cc2_rolls(reply):
-    """The rolls a CC2 reports in its Canvas unit: [{slot, color, type, loaded, canvas, tray}], slot from 1.
+    """The rolls a CC2 reports in its Canvas unit: [{slot, color, type, name, loaded, canvas, tray}], slot from 1.
 
     [] when no Canvas unit is connected. The color is what was entered on the printer, from Elegoo's
     fixed list, so it can differ from the real spool. A tray's "status" is 0 when no filament is at its
@@ -1357,16 +1376,16 @@ def cc2_slot_map(rolls, slots, mapping=None):
         except (TypeError, ValueError):
             roll = slot
         if roll not in have:
-            raise FarmError("Not started: the plate prints with filament %d and the printer reports no roll %d." % (slot, roll))
+            raise NotStarted("Not started: the plate prints with filament %d and the printer reports no roll %d." % (slot, roll))
         rows.append({"t": slot - 1, "canvas_id": have[roll]["canvas"], "tray_id": have[roll]["tray"]})
     return rows
 
 
-def _cc2_check(reply, what):
+def _cc2_check(reply, what, error=None):
     code = reply.get("error_code", 0)
     if code not in (0, None):
         reason = CC2_ERRORS.get(code) or str(reply.get("message") or "")
-        raise FarmError("%s: %s" % (what, reason) if reason else "%s (printer error %s)" % (what, code))
+        raise (error or FarmError)("%s: %s" % (what, reason) if reason else "%s (printer error %s)" % (what, code))
 
 
 _CC2_CLIENT_IDS = {}
@@ -2138,7 +2157,7 @@ class ElegooCC1:
                     break
                 time.sleep(1.0)
             if not cc1_is_idle(status):                     # checked again right before the start
-                raise FarmError("Uploaded, but not started: the printer is %s." % normalize_cc1_status(status)["state_text"].lower())
+                raise NotStarted("Uploaded, but not started: the printer is %s." % normalize_cc1_status(status)["state_text"].lower())
             try:
                 answer = self._command(sock, CC1_CMD_START, data, CC1_START_ACK_WAIT)
             except (socket.timeout, TimeoutError):
@@ -2154,7 +2173,7 @@ class ElegooCC1:
                                 "start again; check the printer." % (after.get("state_text") or "no status").lower())
             ack = answer.get("Ack", 0)
             if ack:
-                raise FarmError("The printer refused to start: %s (code %s)" % (CC1_START_ACKS.get(ack, "unknown reason"), ack))
+                raise NotStarted("The printer refused to start: %s (code %s)" % (CC1_START_ACKS.get(ack, "unknown reason"), ack))
             return ""
         return self._conversation(work)
 
@@ -2173,6 +2192,9 @@ class _CC1WrongPort(Exception):
 # --------------------------------------------------------------------------------------
 # Moonraker (Snapmaker U1 and other Klipper printers)
 # --------------------------------------------------------------------------------------
+
+_MOONRAKER_NOZZLES = {}   # {address: (nozzle diameter or None, monotonic time read)}
+
 
 class Moonraker:
     kind = KIND_MOONRAKER
@@ -2220,7 +2242,40 @@ class Moonraker:
         status = reply.get("result", {}).get("status", {})
         filename = (status.get("print_stats") or {}).get("filename") or ""
         active = (status.get("print_stats") or {}).get("state") in ("printing", "paused")
-        return normalize_moonraker_status(status, self._klippy_state, self._estimated_time(filename) if active else None)
+        out = normalize_moonraker_status(status, self._klippy_state, self._estimated_time(filename) if active else None)
+        out["last_job"] = self.last_job()
+        out["last_job_file"] = getattr(self, "last_job_file", "")
+        out["nozzle_size"] = self.nozzle_size()
+        return out
+
+    def nozzle_size(self):
+        """The nozzle diameter in the printer's own config (first extruder), asked once per printer. The
+        U1's OrcaSlicer presets carry none, so without this the nozzle check never ran on a U1."""
+        known = _MOONRAKER_NOZZLES.get(self.address)
+        if known is None or time.monotonic() - known[1] > 600:      # read again every 10 minutes
+            try:
+                settings = ((self._get("/printer/objects/query?configfile=settings").get("result") or {})
+                            .get("status", {}).get("configfile", {}).get("settings", {}))
+                value = (settings.get("extruder") or {}).get("nozzle_diameter")
+                known = (float(value) if isinstance(value, (int, float)) and value > 0 else None, time.monotonic())
+                _MOONRAKER_NOZZLES[self.address] = known
+            except FarmError:
+                # Not asked again for 10 minutes either way (a failing query would otherwise run every poll).
+                known = (known[0] if known else None, time.monotonic())
+                _MOONRAKER_NOZZLES[self.address] = known
+        return known[0]
+
+    def last_job(self):
+        """The printer's own id of its newest print job (Moonraker job history), or None when unknown.
+        A different id than when the bed was cleared means a print ran that Farm Send did not see
+        (started at the printer, from another slicer, or while no panel was open)."""
+        try:
+            jobs = (self._get("/server/history/list?limit=1&order=desc").get("result") or {}).get("jobs") or []
+        except FarmError:
+            return None
+        job = jobs[0].get("job_id") if jobs and isinstance(jobs[0], dict) else None
+        self.last_job_file = str(jobs[0].get("filename") or "") if job else ""
+        return str(job) if job else None
 
     def _estimated_time(self, filename):
         """The slicer's time estimate for a file, asked once per file and remembered."""
@@ -2389,12 +2444,18 @@ class Moonraker:
             if error.code == -32601 or "not found" in text or "unknown method" in text:
                 if remapped:
                     # A plain start cannot carry the mapping: it would print from the sliced toolhead.
-                    raise FarmError("Not started: this printer cannot print from a different toolhead than the file was sliced for.")
-                self._post("/printer/print/start?filename=%s" % urllib.parse.quote(filename), timeout=30)
+                    raise NotStarted("Not started: this printer cannot print from a different toolhead than the file was sliced for.")
+                try:
+                    self._post("/printer/print/start?filename=%s" % urllib.parse.quote(filename), timeout=30)
+                except FarmError as refusal:
+                    # An HTTP error is the printer answering no; only a lost answer may have started it.
+                    if str(refusal).startswith(("HTTP ", "Access denied")):
+                        raise NotStarted("Printer refused to start the print: %s" % refusal)
+                    raise
                 return "standard"
-            raise FarmError("Printer refused to start the print: %s" % error)
+            raise NotStarted("Printer refused to start the print: %s" % error)
         if isinstance(result, dict) and str(result.get("state", "")).lower() not in ("success", "ok", ""):
-            raise FarmError("Printer refused to start the print: %s" % (result.get("message") or result.get("state")))
+            raise NotStarted("Printer refused to start the print: %s" % (result.get("message") or result.get("state")))
         return "snapmaker"
 
     def cancel_print(self):
@@ -2502,18 +2563,21 @@ def normalize_moonraker_status(status, klippy_info=None, estimated_time=None):
 
 
 def _moonraker_tools(config):
-    """What a Snapmaker reports as loaded in each toolhead: [{slot, color, type, loaded}]."""
+    """What a Snapmaker reports as loaded in each toolhead: [{slot, color, type, name, loaded}], name being
+    the filament sub type the printer reports (used for the variant check)."""
     if not isinstance(config, dict):
         return []
     colors = config.get("filament_color_rgba") or []
     types = config.get("filament_type") or []
     exists = config.get("filament_exist") or []
+    subs = config.get("filament_sub_type") or []
     tools = []
     for index in range(max(len(colors), len(types))):
         raw = str(colors[index]) if index < len(colors) else ""
         tools.append({"slot": index + 1,
                       "color": ("#" + raw[:6]) if re.match(r"^[0-9A-Fa-f]{6}", raw) else "",
                       "type": str(types[index]) if index < len(types) else "",
+                      "name": str(subs[index]) if index < len(subs) and subs[index] else "",
                       "loaded": bool(exists[index]) if index < len(exists) else True})
     return tools
 
@@ -2559,6 +2623,9 @@ def validate_printer(printer):
         "ws_port": int(printer.get("ws_port") or 0),
         "upload_ports": [int(port) for port in (printer.get("upload_ports") or [])][:3],
         "nozzle": first_number(printer.get("nozzle")),   # mm, from the printer preset; None when unknown
+        # True when the nozzle size was read from the printer itself (no preset gave one): it then follows
+        # the printer, e.g. after a nozzle swap.
+        "nozzle_learnt": printer.get("nozzle_learnt") is True,
     }
 
 
@@ -2600,11 +2667,26 @@ def toolhead_color_problem(tools, tool, color):
     return ""
 
 
-def toolhead_problem(tools, tool, material):
+# Words in a filament's name that make it a different material for printing, so a roll labelled with one
+# never stands in for a plate whose filament preset does not name it (a "PETG-CF" roll for a "RAPID PETG"
+# plate). Agreed with the user, 2026-11-29; "RAPID" is not one of them.
+FILAMENT_VARIANTS = ("CF", "GF", "HF", "PRO", "SILK", "MATTE", "WOOD", "MARBLE", "GLOW", "TRANSLUCENT")
+
+
+def filament_variants(*texts):
+    """The variant words found as whole words in these names: {"CF"} from "PETG-CF"."""
+    words = set()
+    for text in texts:
+        words.update(re.split(r"[^A-Z0-9]+", str(text or "").upper()))
+    return {word for word in FILAMENT_VARIANTS if word in words}
+
+
+def toolhead_problem(tools, tool, material, preset=""):
     """Why a plate cannot print from this toolhead, judged from what the printer reports, or "".
 
-    tools: the printer's toolhead report [{slot, color, type, loaded}]; empty when the printer
-    reports none, in which case nothing can be checked."""
+    tools: the printer's toolhead report [{slot, color, type, name, loaded}]; empty when the printer
+    reports none, in which case nothing can be checked. preset: the plate's filament preset name, whose
+    variant words (CF, PRO...) the loaded roll's name must not exceed."""
     if not tools:
         return ""
     match = [entry for entry in tools if entry.get("slot") == tool]
@@ -2616,6 +2698,10 @@ def toolhead_problem(tools, tool, material):
     wanted = str(material or "").strip().upper()
     if loaded and wanted and loaded != wanted:
         return "toolhead %s holds %s and the plate was sliced for %s" % (tool, loaded, wanted)
+    extra = filament_variants(match[0].get("name"), match[0].get("type")) - filament_variants(preset, material)
+    if loaded and extra:
+        return "toolhead %s holds %s (%s) and the plate was sliced for plain %s" % (
+            tool, loaded, ", ".join(sorted(extra)), wanted or loaded)
     return ""
 
 
@@ -2975,6 +3061,9 @@ def plan_order(remaining, printers, entries):
     return sorted(plan, key=lambda pick: order[pick["printer_id"]])
 
 
+RESERVE_TTL_S = 3600   # a reserved order plate counts for an hour at most: an upload plus part skipping takes far less
+
+
 class OrderBook:
     """Orders being worked off, kept in a file so an unfinished order survives a restart.
 
@@ -2983,15 +3072,18 @@ class OrderBook:
     were good; only then does it count toward the order."""
 
     def __init__(self, path):
-        self.path, self._lock, self._stamp = path, threading.Lock(), None
+        # RLock: a change (load, change, save) holds it whole, so a status refresh on another thread of this
+        # window never reloads in the middle of it and loses the change.
+        self.path, self._lock, self._stamp = path, threading.RLock(), None
         self.load()
 
     def sync(self):
         """As PrinterStore.sync: reload when another window rewrote the file."""
-        if file_stamp(self.path) == self._stamp:
-            return False
-        self.load()
-        return True
+        with self._lock:
+            if file_stamp(self.path) == self._stamp:
+                return False
+            self.load()
+            return True
 
     def load(self):
         self._stamp = file_stamp(self.path)
@@ -3025,17 +3117,20 @@ class OrderBook:
         return next((o for o in self.orders if o["id"] == order_id), None)
 
     def add(self, item, quantity, toolhead=None, note=""):
-        self.sync()
         order = {"id": uuid.uuid4().hex[:10], "item": item, "quantity": quantity, "toolhead": toolhead,
                  "note": note, "created": time.time(), "plates": []}
-        self.orders.append(order)
-        self.save()
+        self._changing(lambda: self.orders.append(order))
         return order
 
     def delete(self, order_id):
-        self.sync()
-        self.orders = [o for o in self.orders if o["id"] != order_id]
-        self.save()
+        def change():
+            self.orders = [o for o in self.orders if o["id"] != order_id]
+        self._changing(change)
+
+    def set_toolhead_names(self, names):
+        def change():
+            self.toolhead_names = ([" ".join(str(n).split())[:20] for n in names] + [""] * 4)[:4]
+        self._changing(change)
 
     def open_plate(self, printer_id):
         """(order, plate) still on this printer and not yet counted, or (None, None)."""
@@ -3045,30 +3140,110 @@ class OrderBook:
                     return order, plate
         return None, None
 
-    def add_plate(self, order_id, printer_id, printer_name, parts, filename):
-        self.sync()
-        _, earlier = self.open_plate(printer_id)
-        if earlier is not None:            # the bed was reused without a count: it yields nothing
-            earlier.update(state="counted", good=0)
-        order = self.get(order_id)
-        if order is not None:
+    def _changing(self, change):
+        """Run change() on a fresh copy of the file and save it, with every other OrcaSlicer window kept
+        out meanwhile (an OS lock beside the file), so two windows never plan the same parts."""
+        lock = _FileLock(self.path + ".lock")
+        if not lock.acquire(2):
+            raise FarmError("Orders are being changed in another OrcaSlicer window. Try again.")
+        try:
+            with self._lock:     # taken after the file lock; sync() never waits on the file lock
+                # Always read afresh: the file stamp can miss a same-size rewrite within one clock tick.
+                self._stamp = None
+                self.load()
+                kept = (json.loads(json.dumps(self.orders)), list(self.toolhead_names))
+                try:
+                    result = change()
+                    self.save()
+                except BaseException as error:
+                    # A change that was not saved must not linger in this window (also when the file cannot
+                    # be read, where reloading would keep it).
+                    self.orders, self.toolhead_names = kept
+                    if isinstance(error, OSError):
+                        raise FarmError("The orders file could not be saved (%s)." % (error.strerror or error))
+                    raise
+                return result
+        finally:
+            lock.release()
+
+    def reserve(self, order_id, printer_id, printer_name, parts, ref, expected=None):
+        """Count `parts` of the order as printing on this printer from the moment its start is decided,
+        before the upload and before part skipping is confirmed. Before 0.5.2 a plate was recorded only
+        after the printer confirmed skipped parts (up to 15 minutes), so Print next could plan the same
+        parts again, and a window closed meanwhile never recorded the plate at all."""
+        def change():
+            order = self.get(order_id)
+            if order is None:
+                raise FarmError("Not started: that order no longer exists.")
+            remaining = self.totals(order)[2]
+            if remaining <= 0:
+                raise FarmError("Not started: the order is already covered (another printer took the last parts). Plan it again.")
+            if expected is not None and remaining != max(0, expected):
+                raise FarmError("Not started: the order changed since it was planned (%d to go now, %d then). Plan it again." % (
+                    remaining, max(0, expected)))
+            if self.open_plate(printer_id)[1] is not None:
+                # A plate of an order is still printing or waiting for its count there. Planning from a view
+                # that missed it (another window started it moments ago) must never write it off.
+                raise FarmError("Not started: this printer still has an order plate that is printing or not "
+                                "counted yet. Click Bed cleared and enter the good parts first.")
+            for each in self.orders:           # reservations nobody settled (a window closed mid-start)
+                each["plates"] = [p for p in each["plates"] if not self.stale(p)]
+            if any(p.get("printer_id") == printer_id and p.get("state") == "reserved" for each in self.orders for p in each["plates"]):
+                raise FarmError("Not started: another start of an order plate on this printer is in progress.")
             order["plates"].append({"printer_id": printer_id, "printer_name": printer_name, "parts": parts,
-                                    "filename": filename, "sent_at": time.time(), "state": "printing", "good": None})
-        self.save()
+                                    "filename": "", "sent_at": time.time(), "state": "reserved", "good": None, "ref": ref})
+        self._changing(change)
+
+    def confirm(self, ref, parts=None, filename=""):
+        """The printer accepted the start (and kept `parts` parts when it skips some): now printing."""
+        def change():
+            for plate in self._plates(ref):
+                if plate.get("state") != "reserved":
+                    continue                   # already settled (by this window or another): never reopen a count
+                # A new print was accepted there, so an earlier uncounted plate on that printer was taken off
+                # the bed without a count: it yields nothing (as before 0.5.2, when plates were added here).
+                for order in self.orders:
+                    for other in order["plates"]:
+                        if (other is not plate and other.get("printer_id") == plate.get("printer_id")
+                                and other.get("state") == "printing"):
+                            other.update(state="counted", good=0)
+                plate.update(state="printing", filename=filename or plate.get("filename", ""))
+                if isinstance(parts, int) and parts > 0:
+                    plate["parts"] = parts
+        self._changing(change)
+
+    def release(self, ref):
+        """Nothing was sent to the printer: the reserved parts go back to the order."""
+        def change():
+            for order in self.orders:
+                order["plates"] = [p for p in order["plates"] if not (p.get("ref") == ref and p.get("state") == "reserved")]
+        self._changing(change)
+
+    def _plates(self, ref):
+        return [plate for order in self.orders for plate in order["plates"] if ref and plate.get("ref") == ref]
 
     def count(self, printer_id, good):
-        self.sync()
-        order, plate = self.open_plate(printer_id)
-        if plate is None:
-            return None
-        plate.update(state="counted", good=max(0, min(int(good), 99999)))
-        self.save()
-        return order
+        def change():
+            order, plate = self.open_plate(printer_id)
+            if plate is None:
+                return None
+            plate.update(state="counted", good=max(0, min(int(good), 99999)))
+            return order
+        return self._changing(change)
 
     @staticmethod
-    def totals(order):
+    def stale(plate, now=None):
+        """A reservation nobody settled (the window that made it closed or crashed): no longer counted."""
+        if plate.get("state") != "reserved":
+            return False
+        age = (time.time() if now is None else now) - float(plate.get("sent_at") or 0)
+        return age > RESERVE_TTL_S or age < 0          # a reservation from the future: the clock was set back
+
+    @classmethod
+    def totals(cls, order):
         good = sum(p.get("good") or 0 for p in order["plates"] if p.get("state") == "counted")
-        printing = sum(p.get("parts") or 0 for p in order["plates"] if p.get("state") == "printing")
+        printing = sum(p.get("parts") or 0 for p in order["plates"]
+                       if p.get("state") == "printing" or (p.get("state") == "reserved" and not cls.stale(p)))
         return good, printing, max(0, order["quantity"] - good - printing)
 
 
@@ -3181,12 +3356,110 @@ class RunLog:
         return True
 
 
+START_PENDING_S = 600      # a start sent to a printer blocks further starts there until it prints, or this long
+
+
+class StartLog:
+    """Starts Farm Send has sent and not yet seen printing, shared by every OrcaSlicer window.
+
+    A start is written here, under an OS lock, before the start request goes out, so a second window
+    (or a second click) cannot start another print on the same printer in the seconds before the printer
+    reports printing. A start whose reply was lost stays here as "uncertain": the printer may be printing,
+    so nothing else is started there until it reports printing or START_PENDING_S passes."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def _read(self):
+        try:
+            data = read_store(self.path)
+        except StoreUnreadable:
+            data = None
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def expired(entry, now=None):
+        """Older than START_PENDING_S, or from the future (the clock was set back)."""
+        age = (time.time() if now is None else now) - float(entry.get("at") or 0)
+        return age > START_PENDING_S or age < 0
+
+    def entry(self, printer_id):
+        """The start noted for this printer, expired or not, or None."""
+        entry = self._read().get(printer_id)
+        return entry if isinstance(entry, dict) else None
+
+    def pending(self, printer_id, now=None):
+        entry = self.entry(printer_id)
+        return None if entry is None or self.expired(entry, now) else entry
+
+    def begin(self, printer_id, filename, now=None, ref=None, job=None):
+        """Claim the printer for one start, or raise FarmError when a start is already pending there.
+        ref: the order plate reserved for it; job: the printer's newest job id before it. With them the status
+        reads can settle the order plate even if this window closes before it does."""
+        lock = _FileLock(self.path + ".lock")
+        if not lock.acquire(2):
+            raise FarmError("Not started: another OrcaSlicer window is starting a print on this printer.")
+        try:
+            data = self._read()
+            now = time.time() if now is None else now
+            entry = data.get(printer_id)
+            if isinstance(entry, dict) and not self.expired(entry, now):
+                when = time.strftime("%H:%M", time.localtime(float(entry.get("at") or now)))
+                raise FarmError("Not started: a print was started on this printer at %s%s and it has not reported "
+                                "printing yet. Check the printer; this clears when it prints, or after %d minutes." % (
+                                    when, " (the reply was lost, so it may be printing)" if entry.get("uncertain") else "",
+                                    START_PENDING_S // 60))
+            data[printer_id] = {"at": now, "file": filename, "uncertain": False, "ref": ref, "job": job}
+            try:
+                replace_private(self.path, json.dumps(data))
+            except OSError as error:
+                raise FarmError("Not started: the start could not be noted in the plugin's storage folder (%s)." % (
+                    error.strerror or error))
+        finally:
+            lock.release()
+
+    def _change(self, printer_id, entry, before=None):
+        lock = _FileLock(self.path + ".lock")
+        if not lock.acquire(2):
+            debug("start", "start log busy: change for a printer not written")
+            return
+        try:
+            data = self._read()
+            if entry is None:
+                old = data.get(printer_id)
+                if not isinstance(old, dict):
+                    return
+                if before is not None and float(old.get("at") or 0) >= before:
+                    return          # a newer start (another window's) took its place meanwhile
+                del data[printer_id]
+            else:
+                data[printer_id] = entry
+            replace_private(self.path, json.dumps(data))
+        except OSError:
+            pass
+        finally:
+            lock.release()
+
+    def uncertain(self, printer_id, filename, ref=None, job=None):
+        """ref: the order plate reserved for this start; job: the printer's newest job id before it."""
+        old = self.entry(printer_id) or {}
+        self._change(printer_id, {"at": old.get("at") or time.time(), "file": filename, "uncertain": True,
+                                  "ref": ref or old.get("ref"), "job": job or old.get("job")})
+
+    def clear(self, printer_id, before=None):
+        """Forget the start noted for this printer; with before, only one noted earlier than that time (a
+        status read that began before another window's start must not clear that start)."""
+        if self.entry(printer_id) is not None:
+            self._change(printer_id, None, before)
+
+
 class BedLog:
     """One small value per printer, kept in a file so it survives restarting OrcaSlicer and is the
     same in every OrcaSlicer window. Used for two things, each in its own file:
 
     beds: True = clear the bed first, False = the user said it is clear, absent = never seen.
-    cleanups: the time old files were last removed automatically."""
+    cleanups: the time old files were last removed automatically.
+    bed jobs: the printer's own id of its newest job when its bed was last known clear (a string)."""
 
     def __init__(self, path):
         self.path, self._stamp, self._beds = path, None, {}
@@ -3206,7 +3479,7 @@ class BedLog:
             with open(self.path, "r", encoding="utf-8") as handle:
                 data = json.load(handle)
             if isinstance(data, dict):
-                self._beds = {str(key): value for key, value in data.items() if isinstance(value, (bool, int, float))}
+                self._beds = {str(key): value for key, value in data.items() if isinstance(value, (bool, int, float, str))}
         except (OSError, ValueError):
             pass
 

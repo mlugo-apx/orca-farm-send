@@ -196,6 +196,122 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(core.toolhead_problem(rolls, 3, "PETG"), "toolhead 3 reports no filament")
         self.assertEqual(core.toolhead_problem(rolls, 2, "PETG"), "")
 
+    def test_a_plate_still_printing_is_never_written_off_by_a_new_start(self):
+        # Review 2026-11-29: a start planned from a view that missed another window's plate counted it as 0 good.
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "orders.json")
+            a, b = core.OrderBook(path), core.OrderBook(path)
+            a.orders = [{"id": "o1", "item": "Clip", "quantity": 48, "plates": []}]
+            a.save()
+            a.reserve("o1", "p", "P", 24, "rA", expected=48)
+            with self.assertRaises(core.FarmError):
+                b.reserve("o1", "p", "P", 24, "rB")               # a start is already in progress there
+            a.confirm("rA", filename="a.gcode")
+            with self.assertRaises(core.FarmError):
+                b.reserve("o1", "p", "P", 24, "rB", expected=24)  # its plate is printing, not counted
+            self.assertEqual(core.OrderBook(path).get("o1")["plates"][0]["state"], "printing")
+            a.count("p", 20)
+            a.confirm("rA", filename="again.gcode")               # a late confirm never reopens a count
+            self.assertEqual(core.OrderBook(path).get("o1")["plates"][0]["state"], "counted")
+            b.reserve("o1", "p", "P", 24, "rB", expected=28)      # counted: the printer takes the next plate
+
+    def _closed_port(self):
+        sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]; sock.close()
+        return port
+
+    def test_a_connection_that_never_opened_is_known_not_to_have_started_anything(self):
+        port = self._closed_port()
+        with self.assertRaises(core.NotStarted):
+            core.http_request("http://127.0.0.1:%d/printer/print/start" % port, "POST", b"", timeout=2)
+        with self.assertRaises(core.NotStarted):
+            core.websocket_rpc("127.0.0.1:%d" % port, "server.files.start_local_print", {}, timeout=2)
+        # A Centauri Carbon 2 whose session cannot open never received the start request either.
+        cc2 = core.make_client({"kind": core.KIND_CC2, "address": "127.0.0.1", "access_code": "x", "mqtt_port": port}, timeout=2)
+        cc2._sn = "SERIAL"                     # known already: only the MQTT session is left to fail
+        with self.assertRaises(core.NotStarted):
+            cc2.start_print("plate.gcode", {"filament_slots": [1]})
+
+    def test_the_start_log_only_forgets_starts_older_than_the_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = core.StartLog(os.path.join(folder, "starts.json"))
+            log.begin("p", "a.gcode", now=time.time())
+            at = log.entry("p")["at"]
+            log.clear("p", before=at - 5)                         # a read that began before this start
+            self.assertIsNotNone(log.entry("p"))
+            log.clear("p", before=at + 5)
+            self.assertIsNone(log.entry("p"))
+            log.begin("p", "b.gcode", now=time.time() + 3600)    # noted "in the future": the clock was set back
+            self.assertIsNone(log.pending("p"))
+
+    def test_an_order_change_that_cannot_be_saved_does_not_stay_in_the_window(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can write anywhere")
+        with tempfile.TemporaryDirectory() as folder:
+            book = core.OrderBook(os.path.join(folder, "orders.json"))
+            book.add("Clip", 10)
+            os.chmod(folder, 0o500)                               # nothing can be written there any more
+            try:
+                with self.assertRaises(core.FarmError):
+                    book.add("Other", 5)
+                self.assertEqual([o["item"] for o in book.orders], ["Clip"])
+            finally:
+                os.chmod(folder, 0o700)
+
+    def test_reservations_from_the_future_and_reused_beds(self):
+        plate = {"state": "reserved", "sent_at": time.time() + 86400}
+        self.assertTrue(core.OrderBook.stale(plate))             # the clock was set back: not counted for a day
+        with tempfile.TemporaryDirectory() as folder:
+            book = core.OrderBook(os.path.join(folder, "orders.json"))
+            book.orders = [{"id": "o1", "item": "Clip", "quantity": 48, "plates": [
+                {"printer_id": "p", "parts": 24, "state": "printing", "good": None, "ref": "old"},
+                {"printer_id": "p", "parts": 24, "state": "reserved", "good": None, "ref": "new", "sent_at": time.time()}]}]
+            book.save()
+            book.confirm("new")                                   # a new print was accepted on that bed
+            states = [(p["ref"], p["state"], p["good"]) for p in core.OrderBook(book.path).get("o1")["plates"]]
+            self.assertEqual(states, [("old", "counted", 0), ("new", "printing", None)])
+
+    def test_a_reservation_nobody_settled_stops_counting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            book = core.OrderBook(os.path.join(folder, "orders.json"))
+            book.orders = [{"id": "o1", "item": "Clip", "quantity": 30, "plates": []}]
+            book.save()
+            book.reserve("o1", "u1", "U1-1", 24, "r1")
+            self.assertEqual(core.OrderBook.totals(book.get("o1"))[2], 6)
+            book.get("o1")["plates"][0]["sent_at"] -= core.RESERVE_TTL_S + 1
+            self.assertEqual(core.OrderBook.totals(book.get("o1"))[2], 30)   # the window that made it is gone
+            book.save()
+            book.reserve("o1", "u1", "U1-1", 24, "r2")                      # and it is replaced on that printer
+            self.assertEqual(len(core.OrderBook(book.path).get("o1")["plates"]), 1)
+
+    def test_order_parts_are_reserved_at_the_click_and_a_stale_plan_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "orders.json")
+            a, b = core.OrderBook(path), core.OrderBook(path)            # two OrcaSlicer windows
+            a.orders = [{"id": "o1", "item": "Clip", "quantity": 30, "plates": []}]
+            a.save()
+            a.reserve("o1", "u1", "U1-1", 24, "r1", expected=30)
+            self.assertEqual(core.OrderBook.totals(a.get("o1")), (0, 24, 6))
+            with self.assertRaises(core.FarmError):                      # B planned from the same 30
+                b.reserve("o1", "cc2", "CC2-1", 24, "r2", expected=30)
+            b.reserve("o1", "u2", "U1-2", 6, "r3", expected=6)
+            with self.assertRaises(core.FarmError):                      # covered
+                b.reserve("o1", "u3", "U1-3", 6, "r4")
+            a.release("r3")                                              # nothing was sent there
+            self.assertEqual(core.OrderBook.totals(core.OrderBook(path).get("o1")), (0, 24, 6))
+            a.confirm("r1", parts=20, filename="x.gcode")                 # the printer kept 20 of 24
+            book = core.OrderBook(path)
+            self.assertEqual(core.OrderBook.totals(book.get("o1")), (0, 20, 10))
+            self.assertEqual(book.open_plate("u1")[1]["filename"], "x.gcode")
+
+    def test_a_variant_roll_does_not_stand_in_for_a_plain_plate(self):
+        rolls = [{"slot": 1, "type": "PETG", "name": "PETG-CF", "color": "#000000", "loaded": True},
+                 {"slot": 2, "type": "PETG", "name": "RAPID PETG", "color": "#000000", "loaded": True}]
+        self.assertIn("CF", core.toolhead_problem(rolls, 1, "PETG", "Elegoo RAPID PETG @ECC2"))
+        self.assertEqual(core.toolhead_problem(rolls, 1, "PETG", "Elegoo PETG-CF @ECC2"), "")
+        self.assertEqual(core.toolhead_problem(rolls, 2, "PETG", "ELEGOO Rapid PETG - Black"), "")   # RAPID is plain
+        self.assertEqual(core.filament_variants("PLA Matte"), {"MATTE"})
+        self.assertEqual(core.filament_variants("Prometheus"), set())     # whole words only
+
     def test_store_roundtrip_and_permissions(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "p.json")
@@ -665,7 +781,7 @@ class MoonrakerTests(unittest.TestCase):
         fake = FakeMoonraker(snapmaker=True)
         self.addCleanup(fake.close)
         tools = core.Moonraker(fake.address).status()["tools"]
-        self.assertEqual(tools[1], {"slot": 2, "color": "#FFFFFF", "type": "PETG", "loaded": True})
+        self.assertEqual(tools[1], {"slot": 2, "color": "#FFFFFF", "type": "PETG", "name": "", "loaded": True})
         self.assertFalse(tools[3]["loaded"])
 
     def test_api_key(self):
@@ -770,7 +886,7 @@ class CC2Tests(unittest.TestCase):
     def test_status_lists_the_rolls(self):
         tools = self.client.status()["tools"]
         self.assertEqual([t["slot"] for t in tools], [1, 2, 3, 4])
-        self.assertEqual(tools[0], {"slot": 1, "color": "#000000", "type": "PETG", "loaded": True})
+        self.assertEqual(tools[0], {"slot": 1, "color": "#000000", "type": "PETG", "name": "", "loaded": True})
 
     def test_start_errors(self):
         with self.assertRaises(core.FarmError) as caught:
@@ -1054,7 +1170,8 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(sent["ok"], sent)
         self.assertEqual(self.u1.start_options[-1]["options"]["map_table"], [[0, 0], [1, 1], [2, 2], [3, 3]])
         self.assertIn("Rail_clip_x24", self.u1.started[-1])
-        self.u1.state = "standby"; self.app.beds.set(self.p_u1["id"], False); self._status(self.p_u1)
+        self.u1.state = "standby"; self._status(self.p_u1)
+        self.app.handle({"command": "bed_cleared", "id": self.p_u1["id"]})   # as a person would
         (sent,) = self._send(entry_id, [self.p_u1], toolhead=1)      # the file is for toolhead 2; print it from 1
         self.assertTrue(sent["ok"], sent)
         self.assertEqual(self.u1.start_options[-1]["options"]["map_table"], [[0, 0], [1, 0], [2, 2], [3, 3]])
@@ -1136,7 +1253,9 @@ class LibraryTests(unittest.TestCase):
         plan = [post for post in self.posts if post.get("command") == "order_plan"][-1]
         self.assertEqual([(x["printer_id"], x["parts"]) for x in plan["plan"]], [(self.p_u1["id"], 24)])
         self.app.handle({"command": "order_send", "id": order["id"], "picks": plan["plan"], "options": {}})
-        self.assertTrue(wait_for(lambda: self.app.snapshot()["orders"][0]["printing"] == 24))
+        # The parts count as printing from the click (reserved), before the upload and the start.
+        self.assertEqual(self.app.snapshot()["orders"][0]["printing"], 24)
+        self.assertTrue(wait_for(lambda: (self.app.sends.get(self.p_u1["id"]) or {}).get("started")))
         self.assertEqual(self.u1.start_options[-1]["options"]["map_table"][1], [1, 0])          # the order's toolhead
         self.assertEqual(self.app.snapshot()["orders"][0]["remaining"], 16)
         self.assertEqual(self.app.snapshot()["order_plates"][self.p_u1["id"]]["parts"], 24)
@@ -1448,6 +1567,18 @@ class LibraryTests(unittest.TestCase):
         self.assertIn("The print was cancelled", sent["text"])
         self.assertEqual(self.u1.cancels, 1)
 
+    def test_an_order_plate_whose_part_count_failed_is_counted_at_bed_cleared(self):
+        view = self._save_labelled(4)
+        self.app.handle({"command": "order_save", "item": "Clip", "quantity": 3})
+        order = self.app.snapshot()["orders"][0]
+        self.u1.ignore_skips = True
+        self.app.handle({"command": "order_send", "id": order["id"], "remaining": 3, "options": {},
+                         "picks": [{"printer_id": self.p_u1["id"], "entry_id": view["id"], "parts": 3}]})
+        self.assertTrue(wait_for(lambda: "cancelled" in ((self.app.sends.get(self.p_u1["id"]) or {}).get("text") or "")))
+        # The cancelled print may have left parts: the plate waits for its count instead of vanishing.
+        self.assertTrue(wait_for(lambda: self.p_u1["id"] in self.app.snapshot()["order_plates"]))
+        self.assertTrue(self.app.beds.get(self.p_u1["id"]))
+
     def test_a_part_count_is_refused_where_it_cannot_work(self):
         self._slice_and_save()                                                 # no labelled parts in this G-code
         view = self.app.snapshot()["library"][0]
@@ -1468,7 +1599,8 @@ class LibraryTests(unittest.TestCase):
         plan = [post for post in self.posts if post.get("command") == "order_plan"][-1]["plan"]
         self.assertEqual([(x["parts"], x["plate"]) for x in plan], [(3, 4)])
         self.app.handle({"command": "order_send", "id": order["id"], "picks": plan, "options": {}})
-        self.assertTrue(wait_for(lambda: self.app.snapshot()["orders"][0]["printing"] == 3))
+        self.assertEqual(self.app.snapshot()["orders"][0]["printing"], 3)       # reserved at the click
+        self.assertTrue(wait_for(lambda: (self.app.sends.get(self.p_u1["id"]) or {}).get("started")))
         self.assertEqual(self.u1.excluded, ["clip_3"])
         self.assertEqual(self.app.snapshot()["order_plates"][self.p_u1["id"]]["parts"], 3)
         self.assertEqual(self.app.snapshot()["orders"][0]["remaining"], 0)
@@ -1630,6 +1762,248 @@ class AppTests(unittest.TestCase):
         self.p_u1b = self.app.store.upsert({"name": "U1 #2", "kind": core.KIND_MOONRAKER, "address": self.u1b.address, "model": "Snapmaker U1"})
         self.p_cc2 = self.app.store.upsert({"name": "CC1", "kind": core.KIND_CC2, "address": self.cc2.address, "model": "Centauri Carbon 2",
                                             "access_code": "abc123", "mqtt_port": self.cc2.mqtt_port})
+        self.addCleanup(self._settle)      # runs before the folders are removed (cleanups run last-in first)
+
+    def _settle(self):
+        """Let background status reads and sends finish: they write shared files (learnt nozzle size,
+        bed job ids) that would otherwise land in a folder being removed."""
+        wait_for(lambda: not self.app._status_busy and not any((s or {}).get("active") for s in self.app.sends.values()))
+        time.sleep(0.3)
+
+    def _fresh_status(self, printer):
+        seen = lambda: len([p for p in self.posts if p.get("command") == "status" and p.get("id") == printer["id"]])
+        before = seen()
+        self.app.poll(force=True, only=printer["id"])
+        self.assertTrue(wait_for(lambda: seen() > before))
+        return self.app.status[printer["id"]]
+
+    def test_a_print_that_ran_unseen_makes_the_bed_need_clearing(self):
+        # 2026-11-29 review: the bed flag only knew prints a panel saw. The printer's own job id tells.
+        pid = self.p_u1["id"]
+        self.assertFalse(self._fresh_status(self.p_u1)["needs_clearing"])
+        self.assertEqual(self.app.bed_jobs.get(pid), "000001")           # noted while the bed counts as clear
+        self.u1.jobs.append("000002")                                    # printed at the screen, no panel open
+        self.assertTrue(self._fresh_status(self.p_u1)["needs_clearing"])
+        self.slice()
+        (sent,) = self.send([self.p_u1], True)
+        self.assertIn("clear the bed", sent["text"])
+        self.assertEqual(self.u1.started, [])
+        self.app.handle({"command": "bed_cleared", "id": pid})
+        self.assertEqual(self.app.bed_jobs.get(pid), "000002")
+        (sent,) = self.send([self.p_u1], True)
+        self.assertTrue(sent["started"], sent)
+        # A job that ran between the last status read and the start is caught at the start itself.
+        self.u1.state = "standby"
+        self.app.handle({"command": "bed_cleared", "id": pid})
+        self._fresh_status(self.p_u1)
+        self.app.handle({"command": "bed_cleared", "id": pid})
+        self.u1.jobs.append("00000F")
+        (sent,) = self.send([self.p_u1], True)
+        self.assertIn("did not see", sent["text"])
+        self.assertEqual(len(self.u1.started), 1)
+
+    def test_a_start_whose_answer_was_lost_blocks_other_starts_there(self):
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        self.slice()
+        self.u1.drop_start_reply = "unstarted"
+        (sent,) = self.send([self.p_u1], True)
+        self.assertIn("may have started", sent["text"])
+        self.assertTrue(self.app.starts.pending(pid)["uncertain"])
+        # Another OrcaSlicer window (same storage folder) cannot start there either.
+        other = FarmApp(self.folder.name, [].append, lambda level, text: None, default_name=lambda: "widget.stl")
+        with self.assertRaises(core.FarmError):
+            other.starts.begin(pid, "second.gcode")
+        self.u1.drop_start_reply = False
+        (again,) = self.send([self.p_u1], True)
+        self.assertIn("has not reported printing", again["text"])
+        self.assertEqual(self.u1.started, [])
+        self.u1.state = "printing"                                       # another file printing is not it
+        self._fresh_status(self.p_u1)
+        self.assertIsNotNone(self.app.starts.pending(pid))
+        self.u1.started.append(self.app.starts.pending(pid)["file"])     # it did start after all
+        self._fresh_status(self.p_u1)
+        self.assertIsNone(self.app.starts.pending(pid))                  # cleared once it reports printing it
+
+    def test_two_windows_never_start_on_one_printer_at_the_same_moment(self):
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        self.slice()
+        self.app.starts.begin(pid, "from-the-other-window.gcode")       # another window is mid-start
+        (sent,) = self.send([self.p_u1], True)
+        self.assertIn("has not reported printing", sent["text"])
+        self.assertEqual(self.u1.started, [])
+
+    def _order(self, quantity):
+        self.app.handle({"command": "order_save", "item": "widget", "quantity": quantity})
+        return self.app.snapshot()["orders"][-1]
+
+    def _library_widget(self):
+        job = self.slice()
+        self.app.handle({"command": "library_save", "job_id": job["id"], "item": "widget", "parts": 24})
+        return [e for e in self.app.library() if e.get("item") == "widget"][0]
+
+    def test_a_refused_or_unreachable_order_start_gives_its_parts_back(self):
+        # Review 2026-11-29: a refused start was counted as printing for good, and the printer then
+        # dropped out of order planning with no way back.
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        entry = self._library_widget()
+        order = self._order(30)
+        self.u1.state = "printing"                     # the printer says no (HTTP 400 "printer busy")
+        self.app.handle({"command": "order_send", "id": order["id"], "remaining": 30, "options": {},
+                         "picks": [{"printer_id": pid, "entry_id": entry["id"], "parts": 24}]})
+        self.assertTrue(wait_for(lambda: not (self.app.sends.get(pid) or {}).get("active", True)))
+        # (refused before the start call: the printer was not idle) -> released, nothing pending
+        self.assertEqual(self.app.snapshot()["orders"][-1]["remaining"], 30)
+        self.assertIsNone(self.app.starts.pending(pid))
+        self.u1.state = "standby"
+        self._fresh_status(self.p_u1)
+        self.app.handle({"command": "bed_cleared", "id": pid})   # the refused attempt was seen as a print
+        self.u1.files.clear()                          # the start finds no file: the printer refuses it
+        real_upload = core.Moonraker.upload
+        try:
+            core.Moonraker.upload = lambda self_, path, name, progress=None, cancelled=None: name
+            self.app.handle({"command": "order_send", "id": order["id"], "remaining": 30, "options": {},
+                             "picks": [{"printer_id": pid, "entry_id": entry["id"], "parts": 24}]})
+            self.assertTrue(wait_for(lambda: not (self.app.sends.get(pid) or {}).get("active", True)))
+        finally:
+            core.Moonraker.upload = real_upload
+        sent = self.app.sends[pid]
+        self.assertIn("refused", sent["text"])
+        self.assertNotIn("may have started", sent["text"])
+        self.assertEqual(self.app.snapshot()["orders"][-1]["remaining"], 30)
+        self.assertIsNone(self.app.starts.pending(pid))
+        self.assertIn(pid, [p["id"] for p in self.app._free_printers()])
+
+    def test_an_uncertain_order_start_is_settled_by_the_status_reads(self):
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        entry = self._library_widget()
+        order = self._order(30)
+        self.u1.drop_start_reply = "unstarted"
+        self.app.handle({"command": "order_send", "id": order["id"], "remaining": 30, "options": {},
+                         "picks": [{"printer_id": pid, "entry_id": entry["id"], "parts": 24}]})
+        self.assertTrue(wait_for(lambda: not (self.app.sends.get(pid) or {}).get("active", True)))
+        self.assertIn("may have started", self.app.sends[pid]["text"])
+        self.assertEqual(self.app.snapshot()["orders"][-1]["printing"], 24)   # held while unsure
+        # It never started: once the pending time is over, an idle printer with the same job gives the parts back.
+        data = json.load(open(self.app.starts.path))
+        data[pid]["at"] -= core.START_PENDING_S + 5
+        core.replace_private(self.app.starts.path, json.dumps(data))
+        self._fresh_status(self.p_u1)
+        self.assertTrue(wait_for(lambda: self.app.snapshot()["orders"][-1]["remaining"] == 30))
+        self.assertIsNone(self.app.starts.entry(pid))
+        # Another job ran there (started at the screen): not this start, so nothing is counted for it.
+        self.u1.drop_start_reply = "unstarted"
+        self.app.handle({"command": "order_send", "id": order["id"], "remaining": 30, "options": {},
+                         "picks": [{"printer_id": pid, "entry_id": entry["id"], "parts": 24}]})
+        self.assertTrue(wait_for(lambda: not (self.app.sends.get(pid) or {}).get("active", True)))
+        self.u1.started.append("something_else.gcode"); self.u1.jobs.append("0000A9")
+        self._fresh_status(self.p_u1)
+        self.assertNotIn(pid, self.app.snapshot()["order_plates"])
+        self.assertIsNotNone(self.app.starts.entry(pid))                 # still unsure until its time is over
+        # Its own file ran and ended between two reads (a newer job with its file): the parts count.
+        self.u1.started.append(self.app.starts.entry(pid)["file"]); self.u1.jobs.append("0000AA")
+        self._fresh_status(self.p_u1)
+        self.assertTrue(wait_for(lambda: self.app.snapshot()["order_plates"].get(pid, {}).get("parts") == 24))
+        self.assertIsNone(self.app.starts.entry(pid))
+
+    def test_a_refused_pick_does_not_spoil_the_rest_of_the_plan(self):
+        self._fresh_status(self.p_u1); self._fresh_status(self.p_u1b)
+        entry = self._library_widget()
+        order = self._order(48)
+        self._fresh_status(self.p_cc2)
+        # The first pick is refused by a check (a CC2 cannot take this U1 plate); the second must still go.
+        self.app.handle({"command": "order_send", "id": order["id"], "remaining": 48, "options": {},
+                         "picks": [{"printer_id": self.p_cc2["id"], "entry_id": entry["id"], "parts": 24},
+                                   {"printer_id": self.p_u1b["id"], "entry_id": entry["id"], "parts": 24}]})
+        self.assertTrue(wait_for(lambda: (self.app.sends.get(self.p_u1b["id"]) or {}).get("started")),
+                        self.app.sends.get(self.p_u1b["id"]))
+        self.assertIn("sliced for", self.app.sends[self.p_cc2["id"]]["text"])
+
+    def test_a_print_cancelled_before_it_extruded_is_not_taken_for_an_unseen_one(self):
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        self.u1.jobs.append("000002"); self.u1.state = "printing"; self.u1.extruded = 0.0   # seen running, nothing extruded
+        self._fresh_status(self.p_u1)
+        self.u1.state = "standby"                                    # cancelled before extruding
+        self.assertFalse(self._fresh_status(self.p_u1)["needs_clearing"])
+        self.assertEqual(self.app.bed_jobs.get(pid), "000002")
+
+    def test_bed_cleared_without_a_job_number_starts_afresh(self):
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        with self.app.lock:
+            self.app.status[pid] = dict(self.app.status[pid], last_job=None)   # history could not be read
+        self.u1.jobs.append("000007")
+        self.app.handle({"command": "bed_cleared", "id": pid})
+        self.assertIsNone(self.app.bed_jobs.get(pid))
+        self.assertFalse(self._fresh_status(self.p_u1)["needs_clearing"])
+        self.assertEqual(self.app.bed_jobs.get(pid), "000007")
+
+    def test_editing_a_printer_keeps_fields_the_form_does_not_show(self):
+        self._fresh_status(self.p_u1)
+        self.assertTrue(wait_for(lambda: self.app.store.get(self.p_u1["id"]).get("nozzle") == 0.4))
+        form = {k: self.app.store.get(self.p_u1["id"]).get(k, "") for k in ("id", "name", "kind", "address", "model", "api_key")}
+        self.app.handle({"command": "save_printer", "printer": dict(form, name="U1 renamed")})
+        saved = self.app.store.get(self.p_u1["id"])
+        self.assertEqual((saved["name"], saved["nozzle"]), ("U1 renamed", 0.4))
+
+    def test_a_busy_printer_with_another_file_never_gives_an_unsure_start_back(self):
+        # Review 2026-11-29: an unsure start released after 10 minutes while the printer printed something.
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        entry = self._library_widget()
+        order = self._order(30)
+        self.u1.drop_start_reply = "unstarted"
+        self.app.handle({"command": "order_send", "id": order["id"], "remaining": 30, "options": {},
+                         "picks": [{"printer_id": pid, "entry_id": entry["id"], "parts": 24}]})
+        self.assertTrue(wait_for(lambda: not (self.app.sends.get(pid) or {}).get("active", True)))
+        data = json.load(open(self.app.starts.path))
+        data[pid]["at"] -= core.START_PENDING_S + 5
+        core.replace_private(self.app.starts.path, json.dumps(data))
+        self.u1.started.append("renamed_by_printer.gcode"); self.u1.state = "printing"
+        self._fresh_status(self.p_u1)
+        self.assertEqual(self.app.snapshot()["orders"][-1]["printing"], 24)   # kept while it is busy
+        self.assertIsNotNone(self.app.starts.entry(pid))
+        # A status read that began before the start was noted settles nothing.
+        self.app._settle_start(pid, {"state": "idle", "last_job": "000001"}, data[pid]["at"] - 1)
+        self.assertIsNotNone(self.app.starts.entry(pid))
+        self.assertEqual(self.app.snapshot()["orders"][-1]["printing"], 24)
+
+    def test_an_order_that_cannot_be_saved_never_leaves_the_card_preparing(self):
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        entry = self._library_widget()
+        order = self._order(30)
+        real = core.OrderBook.reserve
+        def failing(*args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+        core.OrderBook.reserve = failing
+        try:
+            self.app.handle({"command": "order_send", "id": order["id"], "remaining": 30, "options": {},
+                             "picks": [{"printer_id": pid, "entry_id": entry["id"], "parts": 24}]})
+        finally:
+            core.OrderBook.reserve = real
+        self.assertFalse(self.app.sends[pid]["active"])
+        self.assertIn("could not be saved", self.app.sends[pid]["text"])
+
+    def test_a_centauri_carbon_that_refuses_a_start_is_free_again_at_once(self):
+        fake = FakeCC1(); self.addCleanup(fake.close)
+        cc1 = self.app.store.upsert(fake.printer())
+        self.slice(CC1_GCODE)
+        self.app.handle({"command": "bed_cleared", "id": cc1["id"]})
+        fake.start_ack = 1                                         # the printer answers "busy"
+        (sent,) = self.send([cc1], True)
+        self.assertIn("refused", sent["text"])
+        self.assertNotIn("may have started", sent["text"])
+        self.assertIsNone(self.app.starts.entry(cc1["id"]))
+
+    def test_the_u1_nozzle_size_is_learnt_from_the_printer(self):
+        self.assertIsNone(self.app.store.get(self.p_u1["id"]).get("nozzle"))
+        self._fresh_status(self.p_u1)
+        self.assertTrue(wait_for(lambda: self.app.store.get(self.p_u1["id"]).get("nozzle") == 0.4))
 
     def slice(self, text=U1_GCODE, model_name=""):
         """Slice 'the plate': OrcaSlicer always rewrites the same temp file, whatever the printer."""

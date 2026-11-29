@@ -21,6 +21,10 @@ class FakeMoonraker:
         self.objects, self.excluded, self.ignore_skips, self.cancels = [], [], False, 0   # labelled parts and skips
         self.tools = {"filament_color_rgba": ["000000FF", "FFFFFFFF", "6F4C2FFF", "FEE5A5FF"], "filament_type": ["PETG"] * 4,
                       "filament_exist": [True, True, True, False]}
+        self.jobs = ["000001"]          # Moonraker job history ids, newest last; a start adds one
+        self.nozzle = 0.4               # extruder nozzle_diameter in the printer's config
+        self.drop_start_reply = False   # start the print, then lose the answer (connection closed)
+        self.extruded = None            # print_stats filament_used to report (mm); None = not reported
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -81,6 +85,7 @@ class FakeMoonraker:
                     return
                 outer.start_options.append(params)
                 outer.started.append(params["path"])
+                outer.jobs.append("%06X" % (int(outer.jobs[-1], 16) + 1))
                 outer.state = "printing"
                 push({"jsonrpc": "2.0", "id": call["id"], "result": {"state": "success", "message": "Print started"}})
 
@@ -94,13 +99,18 @@ class FakeMoonraker:
                 if self.path.startswith("/printer/info"):
                     self._json(200, {"result": {"state": "ready", "hostname": "fake", "software_version": "v0"}})
                 elif self.path.startswith("/printer/objects/query?configfile"):
-                    self._json(200, {"result": {"status": {"configfile": {"settings": {"extruder": {}, "extruder3": {}}}}}})
+                    self._json(200, {"result": {"status": {"configfile": {"settings": {
+                        "extruder": {"nozzle_diameter": outer.nozzle} if outer.nozzle else {}, "extruder3": {}}}}}})
+                elif self.path.startswith("/server/history/list"):
+                    self._json(200, {"result": {"count": len(outer.jobs), "jobs": [{"job_id": outer.jobs[-1], "status": "completed",
+                                                                                   "filename": outer.started[-1] if outer.started else ""}]}})
                 elif self.path.startswith("/machine/system_info"):
                     self._json(404, {"error": {"message": "nope"}})
                 elif self.path.startswith("/printer/objects/query"):
                     printing = outer.state == "printing"
                     self._json(200, {"result": {"status": {
-                        "print_stats": {"state": outer.state, "filename": "busy.gcode" if printing else "", "print_duration": 600},
+                        "print_stats": dict({"state": outer.state, "filename": (outer.started[-1] if outer.started else "busy.gcode") if printing else "", "print_duration": 600},
+                                            **({"filament_used": outer.extruded} if outer.extruded is not None else {})),
                         "virtual_sdcard": {"progress": 0.25 if printing else 0},
                         "heater_bed": {"temperature": 60.0, "target": 60.0},
                         "extruder": {"temperature": 25.0, "target": 0.0},
@@ -161,9 +171,18 @@ class FakeMoonraker:
                         self._json(400, {"error": {"message": "file not found"}})
                     elif outer.state == "printing":
                         self._json(400, {"error": {"message": "printer busy"}})
+                    elif outer.drop_start_reply == "unstarted":   # the answer is lost and nothing started (yet)
+                        self.close_connection = True
+                        self.connection.shutdown(2)
+                        return
                     else:
                         outer.started.append(filename)
                         outer.state = "printing"
+                        outer.jobs.append("%06X" % (int(outer.jobs[-1], 16) + 1))
+                        if outer.drop_start_reply:
+                            self.close_connection = True
+                            self.connection.shutdown(2)
+                            return
                         self._json(200, {"result": "ok"})
                 else:
                     self._json(404, {"error": {"message": "not found"}})
@@ -390,7 +409,7 @@ class FakeCC2:
         if method == 1002:
             printing = self.status_code == 2
             result = {"error_code": 0, "machine_status": {"status": self.status_code, "progress": self.progress if self.progress is not None else (40 if printing else 0), "exception_status": []},
-                      "print_status": {"filename": "busy.gcode" if printing else "", "remaining_time_sec": 1200, "state": "printing" if printing else ""},
+                      "print_status": {"filename": (self.started[-1].split("/")[-1] if self.started else "busy.gcode") if printing else "", "remaining_time_sec": 1200, "state": "printing" if printing else ""},
                       "extruder": {"temperature": 250, "target": 250}, "heater_bed": {"temperature": 70, "target": 70}}
         elif method == 1036:
             result = {"error_code": 0, "history_task_list": list(self.history)}

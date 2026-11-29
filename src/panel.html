@@ -219,18 +219,29 @@
     });
     return notes.length ? "<div class='small'>" + notes.join(", ") + "</div>" : "";
   }
+  // Words in a filament's name that make it a different material (same list as the plugin's check).
+  var VARIANTS = ["CF", "GF", "HF", "PRO", "SILK", "MATTE", "WOOD", "MARBLE", "GLOW", "TRANSLUCENT"];
+  function variants() {
+    var words = Array.prototype.join.call(arguments, " ").toUpperCase().split(/[^A-Z0-9]+/);
+    return VARIANTS.filter(function (v) { return words.indexOf(v) >= 0; });
+  }
   // The material a printer reports in a roll or toolhead this plate prints from, when it differs from
   // the sliced one: "roll 2 holds PETG; the plate was sliced for PLA", or "". Farm Send will not start
-  // such a plate there (2026-11-29: PLA clips started on two CC2s holding PETG).
+  // such a plate there (2026-11-29: PLA clips started on two CC2s holding PETG). Same rules as the
+  // plugin's toolhead_problem, so the dialog warns about everything the start would refuse.
   function materialProblem(printer, job) {
     var tools = (state.status[printer.id] || {}).tools || [], word = slotWord(printer.model).toLowerCase(), out = "";
     (job.filaments || []).forEach(function (f) {
       var tool = tools.filter(function (x) { return x.slot === f.slot; })[0];
       if (out || !tool) return;
       if (!tool.loaded) { out = word + " " + f.slot + " reports no filament"; return; }
-      if (!tool.type || !f.type) return;
-      if (tool.type.toUpperCase() !== f.type.toUpperCase())
+      if (!tool.type) return;
+      if (f.type && tool.type.toUpperCase() !== f.type.toUpperCase()) {
         out = word + " " + f.slot + " holds " + esc(tool.type) + "; the plate was sliced for " + esc(f.type);
+        return;
+      }
+      var plain = variants(f.preset || "", f.type), extra = variants(tool.name || "", tool.type).filter(function (v) { return plain.indexOf(v) < 0; });
+      if (extra.length) out = word + " " + f.slot + " holds " + esc(tool.type) + " (" + esc(tool.name || extra.join(", ")) + "); the plate was sliced for plain " + esc(f.type || tool.type);
     });
     return out;
   }
@@ -339,6 +350,7 @@
       if (!(g.job.filaments || []).length) warnings.push(esc(g.job.display_name) + ": the G-code lists no filament, so the material can't be checked.");
       g.printers.forEach(function (p) {
         if (!((state.status[p.id] || {}).tools || []).length) warnings.push(esc(p.name) + ": can't see what is loaded, so the material is not checked.");
+        if (!g.job.nozzle || !p.nozzle) warnings.push(esc(p.name) + ": the nozzle size of " + (g.job.nozzle ? "the printer" : "the plate") + " is unknown, so it is not checked.");
         var problem = materialProblem(p, g.job);
         if (!problem) return;
         wrongMaterial++;
@@ -628,7 +640,8 @@
       var bits = [o.good + " good"];
       if (o.printing) bits.push(o.printing + " printing");
       bits.push(done ? "complete" : o.remaining + " to start");
-      var where = o.plates.filter(function (p) { return p.state === "printing"; }).map(function (p) { return p.printer_name + " x" + p.parts; }).join(", ");
+      var where = o.plates.filter(function (p) { return p.state === "printing" || p.state === "reserved"; }).map(function (p) {
+        return p.printer_name + " x" + p.parts + (p.state === "reserved" ? " (starting)" : ""); }).join(", ");
       return "<div class='type'><div class='row spread' style='gap:8px'>" +
         "<div class='file'><b>" + esc(o.item) + "</b> <span class='muted'>" + esc(o.quantity) + " wanted</span></div>" +
         "<div class='row' style='flex:none'><button type='button' class='quiet' data-order-plan='" + esc(o.id) + "'" +
@@ -721,7 +734,7 @@
     $("dialog").onchange = total; $("dialog").oninput = total; total();
     $("dlg-cancel").onclick = hideDialog;
     $("dlg-ok").onclick = function () {
-      send("order_send", { id: o.id, picks: picks(), options: { bed_leveling: $("opt-level").checked,
+      send("order_send", { id: o.id, picks: picks(), remaining: message.remaining, options: { bed_leveling: $("opt-level").checked,
         flow_calibrate: $("opt-flow") ? $("opt-flow").checked : false, timelapse: $("opt-lapse").checked } });
       hideDialog();
     };
@@ -840,7 +853,8 @@
       "<p class='small muted' style='margin:4px 0 0'>Fewer than " + esc(e.parts) + ": the printer skips the other parts as it starts. The time and grams shown are for the full plate.</p>" : "";
     showDialog("<h4>Send " + esc(e.item) + " x" + esc(e.parts) + "</h4>" +
       "<div class='muted small'>" + esc(e.summary) + " \u00b7 for " + esc(e.printer_model) + "</div>" + filamentLines(e) +
-      ((e.filaments || []).length ? "" : "<div class='box small warn' style='margin-top:8px'>This plate's G-code lists no filament, so the material can't be checked.</div>") + rows + count + pick +
+      ((e.filaments || []).length ? "" : "<div class='box small warn' style='margin-top:8px'>This plate's G-code lists no filament, so the material can't be checked.</div>") +
+      (e.nozzle ? "" : "<div class='box small warn' style='margin-top:8px'>This plate's nozzle size is unknown, so it is not checked.</div>") + rows + count + pick +
       "<div class='check' style='margin-top:10px'><input type='checkbox' id='opt-level' checked><label for='opt-level'>Bed leveling before print</label></div>" +
       (anyU1 ? "<div class='check'><input type='checkbox' id='opt-flow'><label for='opt-flow'>Flow calibration (Snapmaker)</label></div>" : "") +
       "<div class='check'><input type='checkbox' id='opt-lapse'><label for='opt-lapse'>Time-lapse</label></div>" +
