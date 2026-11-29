@@ -313,14 +313,20 @@ class FarmApp:
             self.slicing = False
         self.post_state()
 
-    def on_gcode_exported(self, path, name=""):
+    def on_gcode_exported(self, path, name="", plate=None):
+        """plate: the plate's number as OrcaSlicer shows it (1 = the first), read from OrcaSlicer when the
+        export finished; None when it could not be read."""
         if not path or not path.lower().endswith(".gcode"):
             return
-        # OrcaSlicer names each plate's file .<process id>.<plate index>.gcode, so "Slice all" on a
-        # project with several plates arrives as one export per plate.
-        match = re.search(r"\.(\d+)\.gcode$", os.path.basename(path), re.I)
+        # "Slice all" on a project with several plates arrives as one export per plate. OrcaSlicer names
+        # each plate's file .<process id>.<n>.gcode, but n counts every plate made this session
+        # (GLOBAL_PLATE_INDEX in PartPlate.cpp), not the plate's place: after a plate was added and removed,
+        # plates 1 and 2 arrived as 2 and 3 (2026-11-29). It is only the fallback.
+        if not (isinstance(plate, int) and not isinstance(plate, bool) and plate >= 1):
+            match = re.search(r"\.(\d+)\.gcode$", os.path.basename(path), re.I)
+            plate = int(match.group(1)) + 1 if match else 1
         job = {"id": uuid.uuid4().hex[:10], "source": path, "path": "", "name": name or "", "captured_at": time.time(),
-               "ready": False, "error": "", "stale": False, "meta": {}, "key": "", "plate": int(match.group(1)) + 1 if match else 1}
+               "ready": False, "error": "", "stale": False, "meta": {}, "key": "", "plate": plate}
         with self.lock:
             self.slicing = False
             # Earlier failed or still-pending captures are superseded by this slice.

@@ -50,6 +50,17 @@ def _saved_hosts():
     return sorted(hosts)
 
 
+def _current_plate():
+    """The number OrcaSlicer shows on the plate selected now (1 = the first), or None.
+
+    Read when a plate's G-code export finishes: "Slice all" selects each plate before slicing it, so
+    this is the plate just exported."""
+    try:
+        return int(orca.host.model().current_plate_index()) + 1
+    except Exception:
+        return None
+
+
 def _window_id():
     """A name for this OrcaSlicer window that stays the same when the plugin is reloaded.
 
@@ -215,7 +226,7 @@ class FarmSend(orca.script.ScriptPluginCapabilityBase):
             if event == events.GCodeExportFinished:
                 app = self._ensure_app()
                 if ctx.code == orca.LifecycleEvtCode.Ok:
-                    app.on_gcode_exported(ctx.msg, ctx.name)
+                    app.on_gcode_exported(ctx.msg, ctx.name, _current_plate())
                 else:
                     app.on_slice_done()
             elif self.app is None:

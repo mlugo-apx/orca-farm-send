@@ -1409,6 +1409,25 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.app.snapshot()["order_plates"][self.p_u1["id"]]["parts"], 3)
         self.assertEqual(self.app.snapshot()["orders"][0]["remaining"], 0)
 
+    def test_the_plate_number_is_the_one_orcaslicer_shows_not_the_file_counter(self):
+        # 2026-11-29: OrcaSlicer's file names count every plate made this session, so plates 1 and 2
+        # arrived as .1.gcode and .2.gcode and showed as Plates 2 and 3.
+        def export(counter, plate, text):
+            path = os.path.join(self.tmp.name, ".4242.%d.gcode" % counter)
+            with open(path, "w") as handle:
+                handle.write(text)
+            self.app.on_slice_started(); self.app.on_gcode_exported(path, "", plate)
+            job = self.app.jobs[0]
+            self.assertTrue(wait_for(lambda: job["ready"] or job["error"]), job)
+            return job
+        export(1, 1, U1_GCODE)
+        export(2, 2, U1_GCODE + "; second plate\n")
+        self.assertEqual(sorted(view["plate"] for view in self.app.snapshot()["jobs"]), [1, 2])
+        export(1, 1, U1_GCODE + "; resliced\n")                             # re-slicing plate 1 replaces plate 1 only
+        self.assertEqual(sorted(view["plate"] for view in self.app.snapshot()["jobs"]), [1, 2])
+        export(7, None, U1_GCODE)                                            # not read from OrcaSlicer: the file's counter
+        self.assertIn(8, [view["plate"] for view in self.app.snapshot()["jobs"]])
+
     def test_every_plate_of_a_project_is_held(self):
         def export(plate, text):
             path = os.path.join(self.tmp.name, ".4242.%d.gcode" % plate)
