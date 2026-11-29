@@ -134,6 +134,56 @@ class CoreTests(unittest.TestCase):
             with self.assertRaises(core.FarmError):
                 core.validate_printer(dict(good, **broken))
 
+    def test_two_windows_saving_at_once_never_corrupt_a_shared_file(self):
+        # 2026-11-29 review: one fixed temp name let two processes swap half-written files.
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "orders.json")
+            books = [core.OrderBook(path), core.OrderBook(path)]
+            errors = []
+            def hammer(book, n):
+                try:
+                    for i in range(150):
+                        book.orders = [{"id": "o%d-%d" % (n, i), "item": "x" * (i % 50), "plates": []}]
+                        book.save()
+                except Exception as error:
+                    errors.append(error)
+            threads = [threading.Thread(target=hammer, args=(book, n)) for n, book in enumerate(books)]
+            for t in threads: t.start()
+            for t in threads: t.join()
+            self.assertEqual(errors, [])
+            with open(path) as handle:
+                json.load(handle)                                   # always whole
+            self.assertEqual([n for n in os.listdir(folder) if n.endswith(".tmp")], [])
+
+    def test_a_damaged_store_is_kept_aside_and_an_unreadable_one_is_never_saved_over(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "orders.json")
+            with open(path, "w") as handle:
+                handle.write('{"version": 1, "orders": [{"id": "a", "pla')       # cut off
+            book = core.OrderBook(path)
+            self.assertEqual(book.orders, [])
+            self.assertIn("damaged", book.problem)
+            kept = [n for n in os.listdir(folder) if n.startswith("orders.json.damaged-")]
+            self.assertEqual(len(kept), 1)                          # the user's data is still there
+            book.orders = [{"id": "b", "plates": []}]
+            book.save()                                             # a fresh file is allowed after moving the damaged one aside
+            self.assertEqual(core.OrderBook(path).orders[0]["id"], "b")
+            # a file that exists but cannot be read is never replaced by an empty store
+            if os.geteuid() != 0:
+                os.chmod(path, 0)
+                try:
+                    locked = core.OrderBook(path)
+                    self.assertIn("could not be read", locked.problem)
+                    locked.orders = []
+                    with self.assertRaises(core.FarmError):
+                        locked.save()
+                    runs = core.RunLog(path)
+                    runs._save()                                    # silently skipped, never written
+                finally:
+                    os.chmod(path, 0o600)
+                with open(path) as handle:
+                    self.assertEqual(json.load(handle)["orders"][0]["id"], "b")
+
     def test_store_roundtrip_and_permissions(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "p.json")
@@ -151,13 +201,15 @@ class CoreTests(unittest.TestCase):
             target = os.path.join(folder, "elsewhere")
             with open(target, "w") as handle:
                 handle.write("not ours")
+            os.unlink(path + ".tmp")
             os.symlink(target, path + ".tmp")
             store.save()
             with open(target) as handle:
                 self.assertEqual(handle.read(), "not ours")
             self.assertFalse(os.path.islink(path))
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-            self.assertFalse(os.path.lexists(path + ".tmp"))
+            # each save writes through its own temp name, so nothing planted at a fixed name is used
+            self.assertEqual([n for n in os.listdir(folder) if n.startswith("p.json.") and n.endswith(".tmp") and n != "p.json.tmp"], [])
             again = core.PrinterStore(path)
             self.assertEqual(again.get(saved["id"])["access_code"], "s3cret")
             self.assertEqual(again.hosts(), ["10.0.0.5"])

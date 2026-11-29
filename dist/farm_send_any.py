@@ -1296,7 +1296,7 @@ def _cc2_save_layers(host, counts):
         except (OSError, ValueError):
             everything = {}
         everything[host] = counts
-        write_private(path, json.dumps(everything))
+        replace_private(path, json.dumps(everything))
     except OSError:
         pass
 
@@ -1466,6 +1466,60 @@ def _cc2_client_id(serial):
             _CC2_CLIENT_IDS[serial] = ("0fs" + tail)[:10]
             _CC2_SERIAL_LOCKS.setdefault(serial, threading.Lock())
         return _CC2_CLIENT_IDS[serial]
+
+
+def replace_private(path, text):
+    """Write a shared file whole: an owner-only temp file, then os.replace. The temp name is this
+    process's and this call's own (pid + random): with one fixed name, two windows saving at once
+    unlinked each other's half-written temp and could move it into place (found in review, 2026-11-29).
+    A plugin reload leaves two instances in one process, so the pid alone is not enough."""
+    temp = "%s.%d.%s.tmp" % (path, os.getpid(), uuid.uuid4().hex[:8])
+    try:
+        write_private(temp, text, exclusive=True)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+class StoreUnreadable(Exception):
+    """A shared file exists but could not be read: saving over it would lose what it holds."""
+
+
+def read_store(path):
+    """The JSON object a shared file holds, or None when there is no file yet.
+
+    Only a missing file counts as empty. A file that is not valid JSON is moved aside to
+    <name>.damaged-<time> (kept for the user) and None is returned, with the new name in .damaged.
+    Any other read error (a denied permission, a disk error) raises StoreUnreadable: before 0.5.2 such a
+    file loaded as empty and the next save wrote the empty store over it."""
+    read_store.damaged = ""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise StoreUnreadable("%s could not be read (%s)" % (os.path.basename(path), error.__class__.__name__))
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        return data
+    except ValueError:
+        aside = "%s.damaged-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
+        try:
+            os.replace(path, aside)
+        except OSError:
+            raise StoreUnreadable("%s is damaged and could not be moved aside" % os.path.basename(path))
+        read_store.damaged = os.path.basename(aside)
+        return None
+
+
+read_store.damaged = ""
 
 
 class _FileLock:
@@ -2634,6 +2688,7 @@ class PrinterStore:
         self.auto_open = True
         self.debug_until = 0.0      # the debug log records until this time (epoch seconds); 0 = off
         self._stamp = None
+        self.problem = ""           # why the file could not be read; saving is refused while set
         self.load()
 
     def sync(self):
@@ -2674,8 +2729,13 @@ class PrinterStore:
         self.debug_until = 0.0
         self._stamp = file_stamp(self.path)
         try:
-            with open(self.path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
+            data = read_store(self.path)
+        except StoreUnreadable as error:
+            self.problem = str(error)
+            return                  # keep what this window holds; nothing is saved over the file
+        self.problem = ("Saved printers were damaged; kept as %s" % read_store.damaged) if read_store.damaged else ""
+        try:
+            data = data or {}
             self.printers = [p for p in data.get("printers", []) if isinstance(p, dict) and p.get("id")]
             combos = data.get("combos", {})
             if isinstance(combos, dict):
@@ -2689,14 +2749,14 @@ class PrinterStore:
             self.printers = []
 
     def save(self):
+        if self.problem and not self.problem.startswith("Saved printers were damaged"):
+            raise FarmError("Not saved: " + self.problem)
         with self._lock:
-            temp = self.path + ".tmp"
             # Created owner-only in one step: the file holds access codes, so it must never exist
             # with wider permissions, and O_NOFOLLOW refuses a symlink planted at the temp name.
-            write_private(temp, json.dumps({"version": 1, "printers": self.printers, "combos": self.combos,
+            replace_private(self.path, json.dumps({"version": 1, "printers": self.printers, "combos": self.combos,
                                             "cleanup": self.cleanup, "video_cleanup": self.video_cleanup,
                                             "auto_open": self.auto_open, "debug_until": self.debug_until}, indent=2))
-            os.replace(temp, self.path)
             self._stamp = file_stamp(self.path)
 
     def get(self, printer_id):
@@ -2950,11 +3010,18 @@ class OrderBook:
         return True
 
     def load(self):
-        self.orders, self.toolhead_names = [], ["", "", "", ""]
         self._stamp = file_stamp(self.path)
         try:
-            with open(self.path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
+            data = read_store(self.path)
+        except StoreUnreadable as error:
+            self.problem = str(error)
+            if not hasattr(self, "orders"):
+                self.orders, self.toolhead_names = [], ["", "", "", ""]
+            return                  # keep what this window holds; nothing is saved over the file
+        self.problem = ("Orders were damaged; kept as %s" % read_store.damaged) if read_store.damaged else ""
+        self.orders, self.toolhead_names = [], ["", "", "", ""]
+        data = data or {}
+        try:
             self.orders = [o for o in data.get("orders", []) if isinstance(o, dict) and o.get("id")]
             names = data.get("toolhead_names")
             if isinstance(names, list):
@@ -2963,10 +3030,11 @@ class OrderBook:
             pass
 
     def save(self):
+        if self.problem and not self.problem.startswith("Orders were damaged"):
+            raise FarmError("Not saved: " + self.problem)
         with self._lock:
-            write_private(self.path + ".tmp", json.dumps({"version": 1, "orders": self.orders,
-                                                         "toolhead_names": self.toolhead_names}, indent=1))
-            os.replace(self.path + ".tmp", self.path)
+            replace_private(self.path, json.dumps({"version": 1, "orders": self.orders,
+                                                   "toolhead_names": self.toolhead_names}, indent=1))
             self._stamp = file_stamp(self.path)
 
     def get(self, order_id):
@@ -3046,7 +3114,7 @@ class RunLog:
     file that all OrcaSlicer windows share, newest last, capped at RUN_LOG_LIMIT entries."""
 
     def __init__(self, path):
-        self.path, self._stamp, self.runs = path, None, []
+        self.path, self._stamp, self.runs, self.problem = path, None, [], ""
         self._lock = threading.RLock()      # starts and endings arrive from different worker threads
         self.sync()
 
@@ -3058,18 +3126,25 @@ class RunLog:
         stamp = file_stamp(self.path)
         if stamp == self._stamp:
             return
-        self._stamp, self.runs = stamp, []
+        self._stamp = stamp
         try:
-            with open(self.path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
+            data = read_store(self.path)
+        except StoreUnreadable as error:
+            self.problem = str(error)
+            return                  # keep what this window holds; nothing is saved over the file
+        self.problem = ("Print history was damaged; kept as %s" % read_store.damaged) if read_store.damaged else ""
+        self.runs = []
+        data = data or {}
+        try:
             self.runs = [run for run in data.get("runs", []) if isinstance(run, dict) and run.get("printer_id")]
         except (OSError, ValueError, AttributeError):
             pass
 
     def _save(self):
+        if self.problem and not self.problem.startswith("Print history was damaged"):
+            return                  # never write over a history this window could not read
         try:
-            write_private(self.path + ".tmp", json.dumps({"version": 1, "runs": self.runs[-RUN_LOG_LIMIT:]}, indent=1))
-            os.replace(self.path + ".tmp", self.path)
+            replace_private(self.path, json.dumps({"version": 1, "runs": self.runs[-RUN_LOG_LIMIT:]}, indent=1))
             self._stamp = file_stamp(self.path)
         except OSError:
             pass                    # a history that cannot be written must never stop a print
@@ -3168,10 +3243,8 @@ class BedLog:
             self._write()
 
     def _write(self):
-        temp = "%s.%d.tmp" % (self.path, os.getpid())
         try:
-            write_private(temp, json.dumps(self._beds))
-            os.replace(temp, self.path)
+            replace_private(self.path, json.dumps(self._beds))
         except OSError:
             pass   # still right in this window; only the sharing and the restart memory are lost
         self._stamp = None
@@ -3221,7 +3294,7 @@ def record_version(storage_dir, version):
     if not version_key(version) or version_key(newest_installed(storage_dir)) >= version_key(version):
         return
     try:
-        write_private(os.path.join(storage_dir, VERSION_FILE), json.dumps({"version": version}))
+        replace_private(os.path.join(storage_dir, VERSION_FILE), json.dumps({"version": version}))
     except OSError:
         pass
 
@@ -3501,7 +3574,7 @@ class FarmApp:
                     continue
                 if os.path.isdir(path):
                     for inner in os.listdir(path):
-                        if inner.endswith(".gcode") or inner.endswith(".part") or inner in (JOBS_FILE, JOBS_FILE + ".tmp"):
+                        if inner.endswith(".gcode") or inner.endswith(".part") or inner == JOBS_FILE or (inner.startswith(JOBS_FILE + ".") and inner.endswith(".tmp")):
                             self._remove_file(os.path.join(path, inner))
                     os.rmdir(path)
                 elif name.endswith(".gcode") or name.endswith(".part"):      # from before 0.3.3
@@ -3532,8 +3605,7 @@ class FarmApp:
             with self.lock:
                 notes = {key: dict(value) for key, value in self.notices.items()}
             try:
-                write_private(self._notices_path + ".tmp", json.dumps(notes))
-                os.replace(self._notices_path + ".tmp", self._notices_path)
+                replace_private(self._notices_path, json.dumps(notes))
             except OSError:
                 pass
 
@@ -3589,8 +3661,7 @@ class FarmApp:
                     self._remove_file(path)
                     return
                 os.makedirs(self.slice_dir, exist_ok=True)
-                write_private(path + ".tmp", json.dumps({"jobs": rows, "chosen": chosen}))
-                os.replace(path + ".tmp", path)
+                replace_private(path, json.dumps({"jobs": rows, "chosen": chosen}))
             except OSError:
                 pass      # the plates still work in this session; only a reload would lose them
 
@@ -3929,6 +4000,8 @@ class FarmApp:
                 "video_cleanup": dict(self.store.video_cleanup, text=rule_text(self.store.video_cleanup)),
                 "version": self.version(),
                 "newer": self.newer,
+                # A shared file that was damaged (kept aside) or could not be read (nothing is saved over it).
+                "problems": [p for p in (self.store.problem, self.orders.problem, self.runs.problem) if p],
                 "current": dict(self.current) if self.current else None,
                 "combo_note": dict(self.combo_note),
                 "can_switch": self._apply_presets is not None,
@@ -3999,7 +4072,27 @@ class FarmApp:
     def _cmd_poll(self, message):
         if self.refresh_current():
             self.post_state()
+        self._mark_running()
         self.poll()
+
+    def _mark_running(self):
+        """Note in shared storage, about once a minute, which Farm Send this open panel runs. A later
+        version uses it to warn about older windows still open (planned print queue)."""
+        now = time.monotonic()
+        if now - getattr(self, "_marked_at", -1e9) < 60:
+            return
+        self._marked_at = now
+        folder = os.path.join(self.storage_dir, "windows")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            replace_private(os.path.join(folder, os.path.basename(self.slice_dir) + ".json"),
+                            json.dumps({"version": self.version(), "seen": time.time()}))
+            for name in os.listdir(folder):       # marks of windows gone for a day
+                path = os.path.join(folder, name)
+                if name.endswith(".json") and time.time() - os.path.getmtime(path) > 86400:
+                    self._remove_file(path)
+        except OSError:
+            pass
 
     def report_text(self):
         """Facts worth pasting into a trouble report. No printer names, addresses, codes or keys."""
@@ -5277,6 +5370,7 @@ PANEL_HTML = r"""<style>
   </div>
 </div>
 
+<div class="box small warn" id="problems" style="display:none"></div>
 <div class="box" id="job"></div>
 <div id="multi" class="box" style="display:none"></div>
 <div id="printers"></div>
@@ -5490,7 +5584,9 @@ PANEL_HTML = r"""<style>
     });
     var wrongMaterial = 0;
     if (start) groups.forEach(function (g) {
+      if (!(g.job.filaments || []).length) warnings.push(esc(g.job.display_name) + ": the G-code lists no filament, so the material can't be checked.");
       g.printers.forEach(function (p) {
+        if (!((state.status[p.id] || {}).tools || []).length) warnings.push(esc(p.name) + ": can't see what is loaded, so the material is not checked.");
         var problem = materialProblem(p, g.job);
         if (!problem) return;
         wrongMaterial++;
@@ -5958,7 +6054,8 @@ PANEL_HTML = r"""<style>
   }
   function toolsHtml(printer) {
     var tools = (state.status[printer.id] || {}).tools || [];
-    if (!tools.length) return "";
+    // Nothing reported means nothing can be checked: say so instead of passing silently (review, 2026-11-29).
+    if (!tools.length) return "<div class='small warn'>Can't see what is loaded: the material is not checked</div>";
     return "<div class='small muted'>" + tools.map(function (t) {
       return t.slot + " " + (t.loaded ? swatch(t.color) + esc(t.type || "") : "empty");
     }).join(" \u00b7 ") + "</div>";
@@ -5990,7 +6087,8 @@ PANEL_HTML = r"""<style>
     var count = (e.countable && anyU1) ? "<label class='field'>Parts to print per printer<input id='l-keep' type='number' min='1' max='" + esc(e.parts) + "' value='" + esc(e.parts) + "'></label>" +
       "<p class='small muted' style='margin:4px 0 0'>Fewer than " + esc(e.parts) + ": the printer skips the other parts as it starts. The time and grams shown are for the full plate.</p>" : "";
     showDialog("<h4>Send " + esc(e.item) + " x" + esc(e.parts) + "</h4>" +
-      "<div class='muted small'>" + esc(e.summary) + " \u00b7 for " + esc(e.printer_model) + "</div>" + filamentLines(e) + rows + count + pick +
+      "<div class='muted small'>" + esc(e.summary) + " \u00b7 for " + esc(e.printer_model) + "</div>" + filamentLines(e) +
+      ((e.filaments || []).length ? "" : "<div class='box small warn' style='margin-top:8px'>This plate's G-code lists no filament, so the material can't be checked.</div>") + rows + count + pick +
       "<div class='check' style='margin-top:10px'><input type='checkbox' id='opt-level' checked><label for='opt-level'>Bed leveling before print</label></div>" +
       (anyU1 ? "<div class='check'><input type='checkbox' id='opt-flow'><label for='opt-flow'>Flow calibration (Snapmaker)</label></div>" : "") +
       "<div class='check'><input type='checkbox' id='opt-lapse'><label for='opt-lapse'>Time-lapse</label></div>" +
@@ -6664,6 +6762,10 @@ PANEL_HTML = r"""<style>
       ["printers", "jobs", "job_for", "slicing", "combos", "types", "library", "folders", "orders", "order_plates", "toolhead_names", "current", "combo_note", "can_switch", "storage", "cleanup", "video_cleanup"].forEach(function (key) { if (key in message) state[key] = message[key]; });
       if (message.version) $("version").textContent = (/^\d/.test(message.version) ? "v" : "") + message.version;
       if ("newer" in message) {
+        var problems = message.problems || [];
+        $("problems").style.display = problems.length ? "" : "none";
+        $("problems").innerHTML = problems.map(function (p) { return esc(p) + "."; }).join("<br>") +
+          (problems.some(function (p) { return /could not be read/.test(p); }) ? "<br>Nothing is saved to it until it can be read again; check the file's permissions in the plugin's storage folder." : "");
         $("newer").style.display = message.newer ? "" : "none";
         $("newer").textContent = message.newer ? "\u21bb " + message.newer : "";
         $("newer").title = message.newer ? "This window runs Farm Send " + (message.version || "") + "; " + message.newer + " is installed. To use it: Plugins > Refresh, untick and tick Farm Send, then run it." : "";

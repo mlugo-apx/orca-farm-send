@@ -120,6 +120,7 @@
   </div>
 </div>
 
+<div class="box small warn" id="problems" style="display:none"></div>
 <div class="box" id="job"></div>
 <div id="multi" class="box" style="display:none"></div>
 <div id="printers"></div>
@@ -333,7 +334,9 @@
     });
     var wrongMaterial = 0;
     if (start) groups.forEach(function (g) {
+      if (!(g.job.filaments || []).length) warnings.push(esc(g.job.display_name) + ": the G-code lists no filament, so the material can't be checked.");
       g.printers.forEach(function (p) {
+        if (!((state.status[p.id] || {}).tools || []).length) warnings.push(esc(p.name) + ": can't see what is loaded, so the material is not checked.");
         var problem = materialProblem(p, g.job);
         if (!problem) return;
         wrongMaterial++;
@@ -801,7 +804,8 @@
   }
   function toolsHtml(printer) {
     var tools = (state.status[printer.id] || {}).tools || [];
-    if (!tools.length) return "";
+    // Nothing reported means nothing can be checked: say so instead of passing silently (review, 2026-11-29).
+    if (!tools.length) return "<div class='small warn'>Can't see what is loaded: the material is not checked</div>";
     return "<div class='small muted'>" + tools.map(function (t) {
       return t.slot + " " + (t.loaded ? swatch(t.color) + esc(t.type || "") : "empty");
     }).join(" \u00b7 ") + "</div>";
@@ -833,7 +837,8 @@
     var count = (e.countable && anyU1) ? "<label class='field'>Parts to print per printer<input id='l-keep' type='number' min='1' max='" + esc(e.parts) + "' value='" + esc(e.parts) + "'></label>" +
       "<p class='small muted' style='margin:4px 0 0'>Fewer than " + esc(e.parts) + ": the printer skips the other parts as it starts. The time and grams shown are for the full plate.</p>" : "";
     showDialog("<h4>Send " + esc(e.item) + " x" + esc(e.parts) + "</h4>" +
-      "<div class='muted small'>" + esc(e.summary) + " \u00b7 for " + esc(e.printer_model) + "</div>" + filamentLines(e) + rows + count + pick +
+      "<div class='muted small'>" + esc(e.summary) + " \u00b7 for " + esc(e.printer_model) + "</div>" + filamentLines(e) +
+      ((e.filaments || []).length ? "" : "<div class='box small warn' style='margin-top:8px'>This plate's G-code lists no filament, so the material can't be checked.</div>") + rows + count + pick +
       "<div class='check' style='margin-top:10px'><input type='checkbox' id='opt-level' checked><label for='opt-level'>Bed leveling before print</label></div>" +
       (anyU1 ? "<div class='check'><input type='checkbox' id='opt-flow'><label for='opt-flow'>Flow calibration (Snapmaker)</label></div>" : "") +
       "<div class='check'><input type='checkbox' id='opt-lapse'><label for='opt-lapse'>Time-lapse</label></div>" +
@@ -1507,6 +1512,10 @@
       ["printers", "jobs", "job_for", "slicing", "combos", "types", "library", "folders", "orders", "order_plates", "toolhead_names", "current", "combo_note", "can_switch", "storage", "cleanup", "video_cleanup"].forEach(function (key) { if (key in message) state[key] = message[key]; });
       if (message.version) $("version").textContent = (/^\d/.test(message.version) ? "v" : "") + message.version;
       if ("newer" in message) {
+        var problems = message.problems || [];
+        $("problems").style.display = problems.length ? "" : "none";
+        $("problems").innerHTML = problems.map(function (p) { return esc(p) + "."; }).join("<br>") +
+          (problems.some(function (p) { return /could not be read/.test(p); }) ? "<br>Nothing is saved to it until it can be read again; check the file's permissions in the plugin's storage folder." : "");
         $("newer").style.display = message.newer ? "" : "none";
         $("newer").textContent = message.newer ? "\u21bb " + message.newer : "";
         $("newer").title = message.newer ? "This window runs Farm Send " + (message.version || "") + "; " + message.newer + " is installed. To use it: Plugins > Refresh, untick and tick Farm Send, then run it." : "";

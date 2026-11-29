@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
+from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_event, strip_model_suffix, validate_printer, part_name)
 # BUNDLE-STRIP-END
@@ -170,7 +170,7 @@ class FarmApp:
                     continue
                 if os.path.isdir(path):
                     for inner in os.listdir(path):
-                        if inner.endswith(".gcode") or inner.endswith(".part") or inner in (JOBS_FILE, JOBS_FILE + ".tmp"):
+                        if inner.endswith(".gcode") or inner.endswith(".part") or inner == JOBS_FILE or (inner.startswith(JOBS_FILE + ".") and inner.endswith(".tmp")):
                             self._remove_file(os.path.join(path, inner))
                     os.rmdir(path)
                 elif name.endswith(".gcode") or name.endswith(".part"):      # from before 0.3.3
@@ -201,8 +201,7 @@ class FarmApp:
             with self.lock:
                 notes = {key: dict(value) for key, value in self.notices.items()}
             try:
-                write_private(self._notices_path + ".tmp", json.dumps(notes))
-                os.replace(self._notices_path + ".tmp", self._notices_path)
+                replace_private(self._notices_path, json.dumps(notes))
             except OSError:
                 pass
 
@@ -258,8 +257,7 @@ class FarmApp:
                     self._remove_file(path)
                     return
                 os.makedirs(self.slice_dir, exist_ok=True)
-                write_private(path + ".tmp", json.dumps({"jobs": rows, "chosen": chosen}))
-                os.replace(path + ".tmp", path)
+                replace_private(path, json.dumps({"jobs": rows, "chosen": chosen}))
             except OSError:
                 pass      # the plates still work in this session; only a reload would lose them
 
@@ -598,6 +596,8 @@ class FarmApp:
                 "video_cleanup": dict(self.store.video_cleanup, text=rule_text(self.store.video_cleanup)),
                 "version": self.version(),
                 "newer": self.newer,
+                # A shared file that was damaged (kept aside) or could not be read (nothing is saved over it).
+                "problems": [p for p in (self.store.problem, self.orders.problem, self.runs.problem) if p],
                 "current": dict(self.current) if self.current else None,
                 "combo_note": dict(self.combo_note),
                 "can_switch": self._apply_presets is not None,
@@ -668,7 +668,27 @@ class FarmApp:
     def _cmd_poll(self, message):
         if self.refresh_current():
             self.post_state()
+        self._mark_running()
         self.poll()
+
+    def _mark_running(self):
+        """Note in shared storage, about once a minute, which Farm Send this open panel runs. A later
+        version uses it to warn about older windows still open (planned print queue)."""
+        now = time.monotonic()
+        if now - getattr(self, "_marked_at", -1e9) < 60:
+            return
+        self._marked_at = now
+        folder = os.path.join(self.storage_dir, "windows")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            replace_private(os.path.join(folder, os.path.basename(self.slice_dir) + ".json"),
+                            json.dumps({"version": self.version(), "seen": time.time()}))
+            for name in os.listdir(folder):       # marks of windows gone for a day
+                path = os.path.join(folder, name)
+                if name.endswith(".json") and time.time() - os.path.getmtime(path) > 86400:
+                    self._remove_file(path)
+        except OSError:
+            pass
 
     def report_text(self):
         """Facts worth pasting into a trouble report. No printer names, addresses, codes or keys."""

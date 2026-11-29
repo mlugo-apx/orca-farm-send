@@ -2,6 +2,8 @@
 
 ## 0.5.2
 
+- **Fix:** shared files (printers, orders, print history, bed and card notes) are saved through a temporary file of their own, so two OrcaSlicer windows saving at the same moment can no longer swap half-written files. A file that is damaged is kept aside (`<name>.damaged-<time>`) and the panel says so; a file that exists but cannot be read is never saved over with an empty one.
+- The send confirmation says when a printer reports nothing loaded, or a plate's G-code lists no filament: the material check cannot run there, and before it passed silently.
 - Filament weights show two decimals (122.65 g), as OrcaSlicer shows them.
 - **Fix:** sliced plates are numbered as OrcaSlicer shows them. The number came from OrcaSlicer's temporary file name, which counts every plate made in the session, so after a plate was added and removed, plates 1 and 2 showed as 2 and 3. Plates held with the old numbers are replaced by the next slice of that printer type, and deleting a plate in OrcaSlicer drops its slice and numbers the plates after it one lower.
 - **Fix:** Upload and print of a sliced plate now refuses to start on a printer that reports a different material loaded in a roll or toolhead the plate prints from (a PLA plate on Centauri Carbon 2s holding PETG started before; library and order sends already refused). The send confirmation lists such printers in its warning box, offers Upload only, and leaves out Start print when no printer could start.
