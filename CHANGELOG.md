@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.5.3
+## 0.5.4
 
 - **Printer access codes and API keys are no longer saved to disk.** Farm Send reads them from your OrcaSlicer printer presets (the code OrcaSlicer's own Send uses) into memory when the panel opens, and again about every 30 s, so a code changed in a preset is picked up without a restart. A code typed in a printer's edit form is used until OrcaSlicer closes; for one that should last, put it in that printer's preset. Codes saved by earlier versions are removed from the storage folder the first time the panel runs. The panel's page never receives a code: the edit form says where the one in use comes from (your preset, or typed this session) and keeps it when the field is left empty.
+
+## 0.5.3
+
+- Printer access codes and API keys are kept in a file of their own (`farm_send_printers_secrets.json`, owner-only) instead of inside the printer list, and they never reach the panel's page: the edit form shows "saved" and keeps the code when the field is left empty; typing a new one replaces it. A printer list saved by an earlier version is moved over on its next save; while another OrcaSlicer window still runs an older Farm Send, the codes stay in the list as well, so that window can still reach the printers.
 
 ## 0.5.2
 
