@@ -2803,17 +2803,17 @@ def auto_open_done(folder):
         pass
 
 
-PRINTER_SECRETS = ("access_code", "api_key")     # kept in <printers file>_secrets.json, never in the list
+PRINTER_SECRETS = ("access_code", "api_key")     # held in memory only, never written to disk
 
 
 class PrinterStore:
-    """Printers saved as JSON in the plugin's storage folder. Their LAN access codes and API keys are kept
-    in a second, owner-only file beside it (<name>_secrets.json) that changes only when a printer is edited;
-    in memory each printer carries its codes as before."""
+    """Printers saved as JSON in the plugin's storage folder, without their LAN access codes or API keys.
+    Those are held in this window's memory only: read from the user's OrcaSlicer printer presets
+    (set_preset_codes) or typed in the edit form, and gone when OrcaSlicer closes. A code found in a file
+    written by an earlier version is not used, and the next save removes it."""
 
     def __init__(self, path):
         self.path = path
-        self.secrets_path = os.path.splitext(path)[0] + "_secrets.json"
         self._lock = threading.Lock()
         self.printers = []
         self.combos = {}
@@ -2823,21 +2823,18 @@ class PrinterStore:
         self.debug_until = 0.0      # the debug log records until this time (epoch seconds); 0 = off
         self._stamp = None
         self.problem = ""           # why the file could not be read; saving is refused while set
-        # True while an OrcaSlicer window runs a Farm Send from before 0.5.3: it reads the codes from the
-        # printer list only, so they are kept there too until every window has the new version.
-        self.keep_inline = False
+        self._typed = {}            # printer id -> {key: value} typed in this window's edit form
+        self._from_presets = {}     # printer address -> {key: value} from OrcaSlicer's printer presets
+        self.stale_on_disk = False  # a file holds codes from an earlier version; save() removes them
         self.load()
 
     def sync(self):
         """Pick up what another OrcaSlicer window saved. Called before every change, so a change made
         here is applied on top of the other window's and neither is lost. True when it reloaded."""
-        if self._stamps() == self._stamp:
+        if file_stamp(self.path) == self._stamp:
             return False
         self.load()
         return True
-
-    def _stamps(self):
-        return (file_stamp(self.path), file_stamp(self.secrets_path))
 
     def set_cleanup(self, rule):
         self.sync()
@@ -2861,30 +2858,54 @@ class PrinterStore:
         self.debug_until = ((time.time() if now is None else now) + DEBUG_LOG_HOURS * 3600) if on else 0.0
         self.save()
 
+    def _apply_codes(self, printer):
+        """Give a printer the codes this window holds for it: typed ones first, then its preset's."""
+        typed = self._typed.get(printer.get("id")) or {}
+        preset = self._from_presets.get(printer.get("address")) or {}
+        for key in PRINTER_SECRETS:
+            printer[key] = typed.get(key) or preset.get(key) or ""
+
+    def code_source(self, printer_id, key):
+        """Where the printer's code comes from: "typed", "preset" or "" (none)."""
+        printer = self.get(printer_id) or {}
+        if (self._typed.get(printer_id) or {}).get(key):
+            return "typed"
+        if (self._from_presets.get(printer.get("address")) or {}).get(key):
+            return "preset"
+        return ""
+
+    def set_preset_codes(self, codes):
+        """Codes from OrcaSlicer's printer presets: {address: {key: value}}. True when any printer's changed."""
+        codes = {address: {key: value for key, value in found.items() if key in PRINTER_SECRETS and value}
+                 for address, found in (codes or {}).items() if address}
+        if codes == self._from_presets:
+            return False
+        self._from_presets = codes
+        for printer in self.printers:
+            self._apply_codes(printer)
+        return True
+
     def load(self):
         self.combos = {}
         self.cleanup = dict(DEFAULT_CLEANUP)
         self.video_cleanup = dict(DEFAULT_CLEANUP)
         self.auto_open = True
         self.debug_until = 0.0
-        self._stamp = self._stamps()
+        self._stamp = file_stamp(self.path)
         try:
             data = read_store(self.path)
-            secrets = read_store(self.secrets_path) or {}
         except StoreUnreadable as error:
             self.problem = str(error)
             return                  # keep what this window holds; nothing is saved over the file
         self.problem = ("Saved printers were damaged; kept as %s" % read_store.damaged) if read_store.damaged else ""
+        self.stale_on_disk = os.path.exists(self._old_codes_file())
         try:
             data = data or {}
             self.printers = [p for p in data.get("printers", []) if isinstance(p, dict) and p.get("id")]
-            # Access codes and API keys live in a file of their own (since 0.5.2); a printer list saved
-            # earlier still holds them inline, and the next save moves them.
             for printer in self.printers:
-                kept = secrets.get(printer["id"]) if isinstance(secrets.get(printer["id"]), dict) else {}
-                for key in PRINTER_SECRETS:
-                    if not printer.get(key) and isinstance(kept.get(key), str) and kept[key]:
-                        printer[key] = kept[key]
+                if any(printer.get(key) for key in PRINTER_SECRETS):
+                    self.stale_on_disk = True
+                self._apply_codes(printer)
             combos = data.get("combos", {})
             if isinstance(combos, dict):
                 self.combos = {key: value for key, value in combos.items() if isinstance(value, dict) and value.get("printer")}
@@ -2896,20 +2917,24 @@ class PrinterStore:
         except (OSError, ValueError, AttributeError):
             self.printers = []
 
+    def _old_codes_file(self):
+        """Where 0.5.3 test builds kept the codes; removed by the next save."""
+        return os.path.splitext(self.path)[0] + "_secrets.json"
+
     def save(self):
         if self.problem and not self.problem.startswith("Saved printers were damaged"):
             raise FarmError("Not saved: " + self.problem)
         with self._lock:
-            # The codes go to a file of their own, written first so they are never lost between the two writes.
-            # Both are created owner-only in one step, and O_NOFOLLOW refuses a symlink planted at a temp name.
-            secrets = {p["id"]: {key: p[key] for key in PRINTER_SECRETS if p.get(key)} for p in self.printers}
-            replace_private(self.secrets_path, json.dumps({key: value for key, value in secrets.items() if value}, indent=1))
-            plain = [dict(p) if self.keep_inline else {key: value for key, value in p.items() if key not in PRINTER_SECRETS}
-                     for p in self.printers]
+            plain = [{key: value for key, value in p.items() if key not in PRINTER_SECRETS} for p in self.printers]
             replace_private(self.path, json.dumps({"version": 1, "printers": plain, "combos": self.combos,
                                             "cleanup": self.cleanup, "video_cleanup": self.video_cleanup,
                                             "auto_open": self.auto_open, "debug_until": self.debug_until}, indent=2))
-            self._stamp = self._stamps()
+            self._stamp = file_stamp(self.path)
+            try:
+                os.remove(self._old_codes_file())
+            except OSError:
+                pass
+            self.stale_on_disk = False
 
     def get(self, printer_id):
         for printer in self.printers:
@@ -2920,6 +2945,14 @@ class PrinterStore:
     def upsert(self, printer):
         printer = validate_printer(printer)
         self.sync()
+        # A code that differs from the printer's preset was typed here: kept in memory, ahead of the preset's.
+        preset = self._from_presets.get(printer["address"]) or {}
+        typed = {key: printer[key] for key in PRINTER_SECRETS if printer.get(key) and printer[key] != preset.get(key)}
+        if typed:
+            self._typed[printer["id"]] = typed
+        else:
+            self._typed.pop(printer["id"], None)
+        self._apply_codes(printer)
         for index, existing in enumerate(self.printers):
             if existing["id"] == printer["id"]:
                 self.printers[index] = printer
@@ -2932,6 +2965,7 @@ class PrinterStore:
     def remove(self, printer_id):
         self.sync()
         self.printers = [p for p in self.printers if p["id"] != printer_id]
+        self._typed.pop(printer_id, None)
         self.save()
 
     def set_combo(self, model, printer, process, filaments):
@@ -3856,7 +3890,6 @@ class FarmApp:
     def __init__(self, storage_dir, post, notify=None, preset_dirs=(), default_name=None, spawn=None,
                  read_presets=None, apply_presets=None, list_presets=None, window_id=None):
         self.store = PrinterStore(os.path.join(storage_dir, STORE_FILE))
-        self.store.keep_inline = older_windows_running(storage_dir, self.version())
         set_shared_dir(storage_dir)   # every OrcaSlicer window shares one client slot per CC2
         self.storage_dir = storage_dir
         self.newer = ""           # a newer Farm Send recorded in the storage folder than this window runs
@@ -4397,9 +4430,11 @@ class FarmApp:
                 job_for[printer["id"]] = match["id"] if match else None
             return {
                 "command": "state",
-                # Access codes and API keys never go to the panel's page: it only learns whether one is saved.
+                # Access codes and API keys never go to the panel's page: it only learns where one comes from
+                # ("preset", "typed" or "" for none).
                 "printers": [dict({k: p.get(k, "") for k in ("id", "name", "kind", "address", "model")}, nozzle=p.get("nozzle"),
-                                  has_code=bool(p.get("access_code")), has_key=bool(p.get("api_key")))
+                                  code_from=self.store.code_source(p["id"], "access_code"),
+                                  key_from=self.store.code_source(p["id"], "api_key"))
                              for p in self.store.printers],
                 "jobs": [self._job_view(job) for job in self.jobs],
                 "job_for": job_for,
@@ -4480,8 +4515,15 @@ class FarmApp:
     def handle(self, message):
         command = (message or {}).get("command")
         handler = getattr(self, "_cmd_" + str(command), None)
+        # Before any message, the first one included: a printer read without its code is refused.
+        changed = self._refresh_preset_codes()
+        if changed:
+            with self.lock:
+                self._storage_at.clear()          # read again with the code: an earlier read may have been refused
         if handler is not None:
             handler(message)
+        if changed and command != "init":
+            self.post_state()
 
     def _cmd_init(self, message):
         self.refresh_current()
@@ -4499,6 +4541,36 @@ class FarmApp:
             self._touch_slice_dir()
         self.poll()
 
+    def _refresh_preset_codes(self, force=False):
+        """Read the printers' access codes and API keys from OrcaSlicer's printer presets into memory.
+        They are never written by Farm Send. UI thread only (panel messages); about every 30 s, so a code
+        changed in a preset reaches the printer within a poll or two. True when a printer's code changed."""
+        now = time.monotonic()
+        if not force and now - getattr(self, "_codes_read_at", -1e9) < 30:
+            return False
+        self._codes_read_at = now
+        try:
+            if self._list_presets is not None:
+                found = [preset_to_printer(preset) for preset in self._list_presets()]
+            else:
+                found = [printer for folder in self.preset_dirs for printer in presets_to_printers(folder)]
+        except Exception:
+            return False
+        codes = {}
+        for printer in found:
+            if printer and (printer.get("access_code") or printer.get("api_key")):
+                codes.setdefault(printer["address"], {"access_code": printer.get("access_code") or "",
+                                                       "api_key": printer.get("api_key") or ""})
+        with self.lock:
+            if self.store.stale_on_disk:
+                # A file written by an earlier version still holds codes: rewrite it without them.
+                try:
+                    self.store.sync()
+                    self.store.save()
+                except (FarmError, OSError):
+                    pass
+            return self.store.set_preset_codes(codes)
+
     def _mark_running(self):
         """Note in shared storage, about once a minute, which Farm Send this open panel runs. A later
         version uses it to warn about older windows still open (planned print queue)."""
@@ -4506,7 +4578,6 @@ class FarmApp:
         if now - getattr(self, "_marked_at", -1e9) < 60:
             return
         self._marked_at = now
-        self.store.keep_inline = older_windows_running(self.storage_dir, self.version())
         folder = os.path.join(self.storage_dir, "windows")
         try:
             os.makedirs(folder, exist_ok=True)
@@ -4730,6 +4801,7 @@ class FarmApp:
         self.post_state()
 
     def _cmd_import_presets(self, message):
+        self._refresh_preset_codes(force=True)
         added, seen = [], {p["address"] for p in self.store.printers}
         candidates = []
         if self._list_presets is not None:
@@ -6285,8 +6357,14 @@ PANEL_HTML = r"""<style>
     if ($("dlg-upload")) $("dlg-upload").onclick = function () { go(false); };
   }
 
+  function codeHint(from, none) {
+    if (from === "preset") return "from your OrcaSlicer preset \u00b7 leave empty to keep it";
+    if (from === "typed") return "typed this session \u00b7 leave empty to keep it";
+    return none;
+  }
+
   function editPrinter(printer) {
-    var p = printer || { id: "", name: "", kind: "moonraker", address: "", model: "", has_code: false, has_key: false };
+    var p = printer || { id: "", name: "", kind: "moonraker", address: "", model: "", code_from: "", key_from: "" };
     showDialog(
       "<h4>" + (printer ? "Edit printer" : "Add printer") + "</h4>" +
       "<label class='field'>Name<input id='f-name' value='" + esc(p.name) + "' placeholder='U1 #3'></label>" +
@@ -6297,11 +6375,13 @@ PANEL_HTML = r"""<style>
       "<p class='small warn' id='row-cc1' style='margin:4px 0 0'>Experimental: never run on a real Centauri Carbon by the developer. " +
         "It checks status, uploads and starts prints; nothing else. Watch the first prints, and turn on the debug log in Settings (&#9881;) so you can report what happened.</p>" +
       "<label class='field'>IP address or host name<input id='f-address' value='" + esc(p.address) + "' placeholder='192.168.1.50'></label>" +
-      // Saved codes are never sent to this page: an empty field keeps the saved one, typing replaces it.
+      // Codes are never sent to this page: an empty field keeps the one in use, typing replaces it.
       "<label class='field' id='row-code'>Access code<input id='f-code' type='password' autocomplete='off' value='' placeholder='" +
-        (p.has_code ? "saved \u00b7 leave empty to keep it" : "shown on the printer screen") + "'></label>" +
+        codeHint(p.code_from, "shown on the printer screen") + "'></label>" +
       "<label class='field' id='row-key'>API key<input id='f-key' type='password' autocomplete='off' value='' placeholder='" +
-        (p.has_key ? "saved \u00b7 leave empty to keep it" : "leave empty if none") + "'></label>" +
+        codeHint(p.key_from, "leave empty if none") + "'></label>" +
+      "<p class='small muted' id='row-code-note' style='margin:4px 0 0'>Never saved to disk. Farm Send reads it from this printer's " +
+        "OrcaSlicer preset when one has it; a code typed here lasts until OrcaSlicer closes.</p>" +
       "<label class='field'>Printer model<input id='f-model' value='" + esc(p.model) + "' placeholder='filled in by Test connection'></label>" +
       "<p class='small muted' style='margin:6px 0 0'>Only G-code sliced for this model can be sent here.</p>" +
       "<p class='small' id='f-result' style='min-height:16px;margin:8px 0 0'></p>" +
@@ -6315,6 +6395,7 @@ PANEL_HTML = r"""<style>
       var kind = $("f-kind").value, cc2 = kind === "elegoo_cc2";
       $("row-code").style.display = cc2 ? "block" : "none";
       $("row-key").style.display = kind === "moonraker" ? "block" : "none";     // the first Centauri Carbon has no code or key
+      $("row-code-note").style.display = kind === "elegoo_cc1" ? "none" : "block";
       $("row-cc1").style.display = kind === "elegoo_cc1" ? "block" : "none";
     }
     function collect() {

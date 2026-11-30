@@ -37,7 +37,7 @@ Farm Send is a docked panel for small print farms. Slice a plate once per printe
 
 - It reads your OrcaSlicer presets: which printer, process and filament presets are selected, and, when you click Import, your own printer presets (name, model, nozzle size, address and access code or API key). OrcaSlicer has no permission prompt for reading presets, so nothing asks you.
 - It connects only to the printer addresses you save, on your own network, to send files and commands. Nothing read from your presets goes anywhere else: no cloud, no telemetry, no update check.
-- Printer access codes are kept as plain text in the plugin's own storage folder, readable only by your user account.
+- Printer access codes and API keys are never saved by the plugin: they are read from your OrcaSlicer printer presets into memory, or typed in the panel and kept until OrcaSlicer closes, and never shown in the panel.
 - The debug log, when you switch it on, stays on your computer; you copy it into a report yourself.
 
 Early release. Developed and tested on Linux with two Centauri Carbon 2s and three Snapmaker U1s (firmware 2.1.2). Windows and macOS are untested; reports welcome. It talks only to the printer addresses you save: no cloud, no telemetry.

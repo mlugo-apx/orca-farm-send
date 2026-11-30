@@ -411,8 +411,14 @@
     if ($("dlg-upload")) $("dlg-upload").onclick = function () { go(false); };
   }
 
+  function codeHint(from, none) {
+    if (from === "preset") return "from your OrcaSlicer preset \u00b7 leave empty to keep it";
+    if (from === "typed") return "typed this session \u00b7 leave empty to keep it";
+    return none;
+  }
+
   function editPrinter(printer) {
-    var p = printer || { id: "", name: "", kind: "moonraker", address: "", model: "", has_code: false, has_key: false };
+    var p = printer || { id: "", name: "", kind: "moonraker", address: "", model: "", code_from: "", key_from: "" };
     showDialog(
       "<h4>" + (printer ? "Edit printer" : "Add printer") + "</h4>" +
       "<label class='field'>Name<input id='f-name' value='" + esc(p.name) + "' placeholder='U1 #3'></label>" +
@@ -423,11 +429,13 @@
       "<p class='small warn' id='row-cc1' style='margin:4px 0 0'>Experimental: never run on a real Centauri Carbon by the developer. " +
         "It checks status, uploads and starts prints; nothing else. Watch the first prints, and turn on the debug log in Settings (&#9881;) so you can report what happened.</p>" +
       "<label class='field'>IP address or host name<input id='f-address' value='" + esc(p.address) + "' placeholder='192.168.1.50'></label>" +
-      // Saved codes are never sent to this page: an empty field keeps the saved one, typing replaces it.
+      // Codes are never sent to this page: an empty field keeps the one in use, typing replaces it.
       "<label class='field' id='row-code'>Access code<input id='f-code' type='password' autocomplete='off' value='' placeholder='" +
-        (p.has_code ? "saved \u00b7 leave empty to keep it" : "shown on the printer screen") + "'></label>" +
+        codeHint(p.code_from, "shown on the printer screen") + "'></label>" +
       "<label class='field' id='row-key'>API key<input id='f-key' type='password' autocomplete='off' value='' placeholder='" +
-        (p.has_key ? "saved \u00b7 leave empty to keep it" : "leave empty if none") + "'></label>" +
+        codeHint(p.key_from, "leave empty if none") + "'></label>" +
+      "<p class='small muted' id='row-code-note' style='margin:4px 0 0'>Never saved to disk. Farm Send reads it from this printer's " +
+        "OrcaSlicer preset when one has it; a code typed here lasts until OrcaSlicer closes.</p>" +
       "<label class='field'>Printer model<input id='f-model' value='" + esc(p.model) + "' placeholder='filled in by Test connection'></label>" +
       "<p class='small muted' style='margin:6px 0 0'>Only G-code sliced for this model can be sent here.</p>" +
       "<p class='small' id='f-result' style='min-height:16px;margin:8px 0 0'></p>" +
@@ -441,6 +449,7 @@
       var kind = $("f-kind").value, cc2 = kind === "elegoo_cc2";
       $("row-code").style.display = cc2 ? "block" : "none";
       $("row-key").style.display = kind === "moonraker" ? "block" : "none";     // the first Centauri Carbon has no code or key
+      $("row-code-note").style.display = kind === "elegoo_cc1" ? "none" : "block";
       $("row-cc1").style.display = kind === "elegoo_cc1" ? "block" : "none";
     }
     function collect() {

@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, older_windows_running, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
+from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_event, strip_model_suffix, validate_printer, part_name)
 # BUNDLE-STRIP-END
@@ -92,7 +92,6 @@ class FarmApp:
     def __init__(self, storage_dir, post, notify=None, preset_dirs=(), default_name=None, spawn=None,
                  read_presets=None, apply_presets=None, list_presets=None, window_id=None):
         self.store = PrinterStore(os.path.join(storage_dir, STORE_FILE))
-        self.store.keep_inline = older_windows_running(storage_dir, self.version())
         set_shared_dir(storage_dir)   # every OrcaSlicer window shares one client slot per CC2
         self.storage_dir = storage_dir
         self.newer = ""           # a newer Farm Send recorded in the storage folder than this window runs
@@ -633,9 +632,11 @@ class FarmApp:
                 job_for[printer["id"]] = match["id"] if match else None
             return {
                 "command": "state",
-                # Access codes and API keys never go to the panel's page: it only learns whether one is saved.
+                # Access codes and API keys never go to the panel's page: it only learns where one comes from
+                # ("preset", "typed" or "" for none).
                 "printers": [dict({k: p.get(k, "") for k in ("id", "name", "kind", "address", "model")}, nozzle=p.get("nozzle"),
-                                  has_code=bool(p.get("access_code")), has_key=bool(p.get("api_key")))
+                                  code_from=self.store.code_source(p["id"], "access_code"),
+                                  key_from=self.store.code_source(p["id"], "api_key"))
                              for p in self.store.printers],
                 "jobs": [self._job_view(job) for job in self.jobs],
                 "job_for": job_for,
@@ -716,8 +717,15 @@ class FarmApp:
     def handle(self, message):
         command = (message or {}).get("command")
         handler = getattr(self, "_cmd_" + str(command), None)
+        # Before any message, the first one included: a printer read without its code is refused.
+        changed = self._refresh_preset_codes()
+        if changed:
+            with self.lock:
+                self._storage_at.clear()          # read again with the code: an earlier read may have been refused
         if handler is not None:
             handler(message)
+        if changed and command != "init":
+            self.post_state()
 
     def _cmd_init(self, message):
         self.refresh_current()
@@ -735,6 +743,36 @@ class FarmApp:
             self._touch_slice_dir()
         self.poll()
 
+    def _refresh_preset_codes(self, force=False):
+        """Read the printers' access codes and API keys from OrcaSlicer's printer presets into memory.
+        They are never written by Farm Send. UI thread only (panel messages); about every 30 s, so a code
+        changed in a preset reaches the printer within a poll or two. True when a printer's code changed."""
+        now = time.monotonic()
+        if not force and now - getattr(self, "_codes_read_at", -1e9) < 30:
+            return False
+        self._codes_read_at = now
+        try:
+            if self._list_presets is not None:
+                found = [preset_to_printer(preset) for preset in self._list_presets()]
+            else:
+                found = [printer for folder in self.preset_dirs for printer in presets_to_printers(folder)]
+        except Exception:
+            return False
+        codes = {}
+        for printer in found:
+            if printer and (printer.get("access_code") or printer.get("api_key")):
+                codes.setdefault(printer["address"], {"access_code": printer.get("access_code") or "",
+                                                       "api_key": printer.get("api_key") or ""})
+        with self.lock:
+            if self.store.stale_on_disk:
+                # A file written by an earlier version still holds codes: rewrite it without them.
+                try:
+                    self.store.sync()
+                    self.store.save()
+                except (FarmError, OSError):
+                    pass
+            return self.store.set_preset_codes(codes)
+
     def _mark_running(self):
         """Note in shared storage, about once a minute, which Farm Send this open panel runs. A later
         version uses it to warn about older windows still open (planned print queue)."""
@@ -742,7 +780,6 @@ class FarmApp:
         if now - getattr(self, "_marked_at", -1e9) < 60:
             return
         self._marked_at = now
-        self.store.keep_inline = older_windows_running(self.storage_dir, self.version())
         folder = os.path.join(self.storage_dir, "windows")
         try:
             os.makedirs(folder, exist_ok=True)
@@ -966,6 +1003,7 @@ class FarmApp:
         self.post_state()
 
     def _cmd_import_presets(self, message):
+        self._refresh_preset_codes(force=True)
         added, seen = [], {p["address"] for p in self.store.printers}
         candidates = []
         if self._list_presets is not None:

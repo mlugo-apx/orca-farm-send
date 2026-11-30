@@ -2782,17 +2782,17 @@ def auto_open_done(folder):
         pass
 
 
-PRINTER_SECRETS = ("access_code", "api_key")     # kept in <printers file>_secrets.json, never in the list
+PRINTER_SECRETS = ("access_code", "api_key")     # held in memory only, never written to disk
 
 
 class PrinterStore:
-    """Printers saved as JSON in the plugin's storage folder. Their LAN access codes and API keys are kept
-    in a second, owner-only file beside it (<name>_secrets.json) that changes only when a printer is edited;
-    in memory each printer carries its codes as before."""
+    """Printers saved as JSON in the plugin's storage folder, without their LAN access codes or API keys.
+    Those are held in this window's memory only: read from the user's OrcaSlicer printer presets
+    (set_preset_codes) or typed in the edit form, and gone when OrcaSlicer closes. A code found in a file
+    written by an earlier version is not used, and the next save removes it."""
 
     def __init__(self, path):
         self.path = path
-        self.secrets_path = os.path.splitext(path)[0] + "_secrets.json"
         self._lock = threading.Lock()
         self.printers = []
         self.combos = {}
@@ -2802,21 +2802,18 @@ class PrinterStore:
         self.debug_until = 0.0      # the debug log records until this time (epoch seconds); 0 = off
         self._stamp = None
         self.problem = ""           # why the file could not be read; saving is refused while set
-        # True while an OrcaSlicer window runs a Farm Send from before 0.5.3: it reads the codes from the
-        # printer list only, so they are kept there too until every window has the new version.
-        self.keep_inline = False
+        self._typed = {}            # printer id -> {key: value} typed in this window's edit form
+        self._from_presets = {}     # printer address -> {key: value} from OrcaSlicer's printer presets
+        self.stale_on_disk = False  # a file holds codes from an earlier version; save() removes them
         self.load()
 
     def sync(self):
         """Pick up what another OrcaSlicer window saved. Called before every change, so a change made
         here is applied on top of the other window's and neither is lost. True when it reloaded."""
-        if self._stamps() == self._stamp:
+        if file_stamp(self.path) == self._stamp:
             return False
         self.load()
         return True
-
-    def _stamps(self):
-        return (file_stamp(self.path), file_stamp(self.secrets_path))
 
     def set_cleanup(self, rule):
         self.sync()
@@ -2840,30 +2837,54 @@ class PrinterStore:
         self.debug_until = ((time.time() if now is None else now) + DEBUG_LOG_HOURS * 3600) if on else 0.0
         self.save()
 
+    def _apply_codes(self, printer):
+        """Give a printer the codes this window holds for it: typed ones first, then its preset's."""
+        typed = self._typed.get(printer.get("id")) or {}
+        preset = self._from_presets.get(printer.get("address")) or {}
+        for key in PRINTER_SECRETS:
+            printer[key] = typed.get(key) or preset.get(key) or ""
+
+    def code_source(self, printer_id, key):
+        """Where the printer's code comes from: "typed", "preset" or "" (none)."""
+        printer = self.get(printer_id) or {}
+        if (self._typed.get(printer_id) or {}).get(key):
+            return "typed"
+        if (self._from_presets.get(printer.get("address")) or {}).get(key):
+            return "preset"
+        return ""
+
+    def set_preset_codes(self, codes):
+        """Codes from OrcaSlicer's printer presets: {address: {key: value}}. True when any printer's changed."""
+        codes = {address: {key: value for key, value in found.items() if key in PRINTER_SECRETS and value}
+                 for address, found in (codes or {}).items() if address}
+        if codes == self._from_presets:
+            return False
+        self._from_presets = codes
+        for printer in self.printers:
+            self._apply_codes(printer)
+        return True
+
     def load(self):
         self.combos = {}
         self.cleanup = dict(DEFAULT_CLEANUP)
         self.video_cleanup = dict(DEFAULT_CLEANUP)
         self.auto_open = True
         self.debug_until = 0.0
-        self._stamp = self._stamps()
+        self._stamp = file_stamp(self.path)
         try:
             data = read_store(self.path)
-            secrets = read_store(self.secrets_path) or {}
         except StoreUnreadable as error:
             self.problem = str(error)
             return                  # keep what this window holds; nothing is saved over the file
         self.problem = ("Saved printers were damaged; kept as %s" % read_store.damaged) if read_store.damaged else ""
+        self.stale_on_disk = os.path.exists(self._old_codes_file())
         try:
             data = data or {}
             self.printers = [p for p in data.get("printers", []) if isinstance(p, dict) and p.get("id")]
-            # Access codes and API keys live in a file of their own (since 0.5.2); a printer list saved
-            # earlier still holds them inline, and the next save moves them.
             for printer in self.printers:
-                kept = secrets.get(printer["id"]) if isinstance(secrets.get(printer["id"]), dict) else {}
-                for key in PRINTER_SECRETS:
-                    if not printer.get(key) and isinstance(kept.get(key), str) and kept[key]:
-                        printer[key] = kept[key]
+                if any(printer.get(key) for key in PRINTER_SECRETS):
+                    self.stale_on_disk = True
+                self._apply_codes(printer)
             combos = data.get("combos", {})
             if isinstance(combos, dict):
                 self.combos = {key: value for key, value in combos.items() if isinstance(value, dict) and value.get("printer")}
@@ -2875,20 +2896,24 @@ class PrinterStore:
         except (OSError, ValueError, AttributeError):
             self.printers = []
 
+    def _old_codes_file(self):
+        """Where 0.5.3 test builds kept the codes; removed by the next save."""
+        return os.path.splitext(self.path)[0] + "_secrets.json"
+
     def save(self):
         if self.problem and not self.problem.startswith("Saved printers were damaged"):
             raise FarmError("Not saved: " + self.problem)
         with self._lock:
-            # The codes go to a file of their own, written first so they are never lost between the two writes.
-            # Both are created owner-only in one step, and O_NOFOLLOW refuses a symlink planted at a temp name.
-            secrets = {p["id"]: {key: p[key] for key in PRINTER_SECRETS if p.get(key)} for p in self.printers}
-            replace_private(self.secrets_path, json.dumps({key: value for key, value in secrets.items() if value}, indent=1))
-            plain = [dict(p) if self.keep_inline else {key: value for key, value in p.items() if key not in PRINTER_SECRETS}
-                     for p in self.printers]
+            plain = [{key: value for key, value in p.items() if key not in PRINTER_SECRETS} for p in self.printers]
             replace_private(self.path, json.dumps({"version": 1, "printers": plain, "combos": self.combos,
                                             "cleanup": self.cleanup, "video_cleanup": self.video_cleanup,
                                             "auto_open": self.auto_open, "debug_until": self.debug_until}, indent=2))
-            self._stamp = self._stamps()
+            self._stamp = file_stamp(self.path)
+            try:
+                os.remove(self._old_codes_file())
+            except OSError:
+                pass
+            self.stale_on_disk = False
 
     def get(self, printer_id):
         for printer in self.printers:
@@ -2899,6 +2924,14 @@ class PrinterStore:
     def upsert(self, printer):
         printer = validate_printer(printer)
         self.sync()
+        # A code that differs from the printer's preset was typed here: kept in memory, ahead of the preset's.
+        preset = self._from_presets.get(printer["address"]) or {}
+        typed = {key: printer[key] for key in PRINTER_SECRETS if printer.get(key) and printer[key] != preset.get(key)}
+        if typed:
+            self._typed[printer["id"]] = typed
+        else:
+            self._typed.pop(printer["id"], None)
+        self._apply_codes(printer)
         for index, existing in enumerate(self.printers):
             if existing["id"] == printer["id"]:
                 self.printers[index] = printer
@@ -2911,6 +2944,7 @@ class PrinterStore:
     def remove(self, printer_id):
         self.sync()
         self.printers = [p for p in self.printers if p["id"] != printer_id]
+        self._typed.pop(printer_id, None)
         self.save()
 
     def set_combo(self, model, printer, process, filaments):

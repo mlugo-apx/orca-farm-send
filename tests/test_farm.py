@@ -312,48 +312,68 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(core.filament_variants("PLA Matte"), {"MATTE"})
         self.assertEqual(core.filament_variants("Prometheus"), set())     # whole words only
 
-    def test_access_codes_live_in_their_own_owner_only_file(self):
+    def test_access_codes_are_never_written_to_disk(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "farm_send_printers.json")
-            # A list saved before 0.5.2 holds the code inline: it still loads, and the next save moves it.
+            store = core.PrinterStore(path)
+            saved = store.upsert({"name": "CC", "kind": core.KIND_CC2, "address": "10.0.0.5", "model": "Centauri Carbon 2",
+                                  "access_code": "s3cret"})
+            self.assertEqual(store.get(saved["id"])["access_code"], "s3cret")       # held in memory
+            self.assertEqual(store.code_source(saved["id"], "access_code"), "typed")
+            for name in os.listdir(folder):
+                with open(os.path.join(folder, name)) as handle:
+                    self.assertNotIn("s3cret", handle.read())
+            # Another window, or OrcaSlicer started again, does not have a code typed here.
+            self.assertEqual(core.PrinterStore(path).get(saved["id"])["access_code"], "")
+            # A reload of this window's own store keeps it.
+            time.sleep(0.02)
+            core.PrinterStore(path).set_auto_open(False)
+            self.assertTrue(store.sync())
+            self.assertEqual(store.get(saved["id"])["access_code"], "s3cret")
+
+    def test_codes_come_from_the_presets_and_follow_a_change_there(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = core.PrinterStore(os.path.join(folder, "p.json"))
+            saved = store.upsert({"name": "CC", "kind": core.KIND_CC2, "address": "10.0.0.5", "model": "Centauri Carbon 2"})
+            self.assertTrue(store.set_preset_codes({"10.0.0.5": {"access_code": "fromorca"}}))
+            self.assertEqual(store.get(saved["id"])["access_code"], "fromorca")
+            self.assertEqual(store.code_source(saved["id"], "access_code"), "preset")
+            # An edit that keeps the preset's code does not pin it: a later change in the preset is used.
+            store.upsert(dict(store.get(saved["id"]), name="CC renamed"))
+            store.set_preset_codes({"10.0.0.5": {"access_code": "changed"}})
+            self.assertEqual(store.get(saved["id"])["access_code"], "changed")
+            # A different code typed here wins over the preset's until it is cleared.
+            store.upsert(dict(store.get(saved["id"]), access_code="typed1"))
+            store.set_preset_codes({"10.0.0.5": {"access_code": "again"}})
+            self.assertEqual(store.get(saved["id"])["access_code"], "typed1")
+            self.assertFalse(store.set_preset_codes({"10.0.0.5": {"access_code": "again"}}))   # nothing new
+
+    def test_codes_left_on_disk_by_earlier_versions_are_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "farm_send_printers.json")
             with open(path, "w") as handle:
                 json.dump({"version": 1, "printers": [{"id": "p1", "name": "CC", "kind": core.KIND_CC2, "address": "10.0.0.5",
                                                        "model": "Centauri Carbon 2", "access_code": "s3cret"}]}, handle)
+            old = os.path.join(folder, "farm_send_printers_secrets.json")
+            with open(old, "w") as handle:
+                json.dump({"p1": {"access_code": "s3cret"}}, handle)
             store = core.PrinterStore(path)
-            self.assertEqual(store.get("p1")["access_code"], "s3cret")
+            self.assertTrue(store.stale_on_disk)
+            self.assertEqual(store.get("p1")["access_code"], "")            # not used: the preset gives it
             store.save()
+            self.assertFalse(os.path.exists(old))
             with open(path) as handle:
                 self.assertNotIn("s3cret", handle.read())
-            secrets = os.path.join(folder, "farm_send_printers_secrets.json")
-            self.assertEqual(stat.S_IMODE(os.stat(secrets).st_mode), 0o600)
-            with open(secrets) as handle:
-                self.assertEqual(json.load(handle), {"p1": {"access_code": "s3cret"}})
-            self.assertEqual(core.PrinterStore(path).get("p1")["access_code"], "s3cret")
-            other = core.PrinterStore(path)                       # another window sees a changed code
-            time.sleep(0.02)
-            store.upsert(dict(store.get("p1"), access_code="n3w"))
-            self.assertTrue(other.sync())
-            self.assertEqual(other.get("p1")["access_code"], "n3w")
+            self.assertFalse(core.PrinterStore(path).stale_on_disk)
 
-    def test_codes_stay_in_the_list_while_an_older_window_still_reads_them_there(self):
+    def test_an_older_window_is_noticed(self):
         with tempfile.TemporaryDirectory() as folder:
             os.makedirs(os.path.join(folder, "windows"))
-            mark = os.path.join(folder, "windows", "old.json")
-            with open(mark, "w") as handle:
+            with open(os.path.join(folder, "windows", "old.json"), "w") as handle:
                 json.dump({"version": "0.5.2", "seen": time.time()}, handle)
             self.assertTrue(core.older_windows_running(folder, "0.5.3"))
             self.assertFalse(core.older_windows_running(folder, "0.5.2"))
             self.assertFalse(core.older_windows_running(folder, "0.5.3", now=time.time() + 600))   # gone a while
-            path = os.path.join(folder, "farm_send_printers.json")
-            store = core.PrinterStore(path)
-            store.keep_inline = True
-            store.upsert({"name": "CC", "kind": core.KIND_CC2, "address": "10.0.0.5", "model": "Centauri Carbon 2", "access_code": "s3cret"})
-            with open(path) as handle:
-                self.assertIn("s3cret", handle.read())            # an older window can still reach the printer
-            store.keep_inline = False
-            store.save()
-            with open(path) as handle:
-                self.assertNotIn("s3cret", handle.read())
 
     def test_store_roundtrip_and_permissions(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -382,7 +402,7 @@ class CoreTests(unittest.TestCase):
             # each save writes through its own temp name, so nothing planted at a fixed name is used
             self.assertEqual([n for n in os.listdir(folder) if n.startswith("p.json.") and n.endswith(".tmp") and n != "p.json.tmp"], [])
             again = core.PrinterStore(path)
-            self.assertEqual(again.get(saved["id"])["access_code"], "s3cret")
+            self.assertEqual(again.get(saved["id"])["access_code"], "")      # codes are never saved
             self.assertEqual(again.hosts(), ["10.0.0.5"])
             again.remove(saved["id"])
             self.assertEqual(core.PrinterStore(path).printers, [])
@@ -1022,6 +1042,27 @@ class InstallLayoutTests(unittest.TestCase):
             self.assertEqual(sorted(p["address"] for p in app.store.printers), ["10.1.1.60", "10.1.1.65"])
             cc = [p for p in app.store.printers if p["kind"] == core.KIND_CC2][0]
             self.assertEqual(cc["access_code"], "code1")
+
+    def test_a_poll_reads_the_codes_from_the_presets_into_memory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            live = [{"name": "Elegoo Centauri Carbon 2 0.4 nozzle - CC1", "print_host": "10.1.1.65", "printhost_apikey": "code1",
+                     "host_type": None, "printer_model": "Elegoo Centauri Carbon 2", "inherits": "Elegoo Centauri Carbon 2 0.4 nozzle"}]
+            store_dir = os.path.join(folder, "store")
+            os.makedirs(store_dir)
+            app = FarmApp(store_dir, lambda message: None, list_presets=lambda: live)
+            app.handle({"command": "import_presets"})
+            cc = app.store.printers[0]
+            self.assertEqual(cc["access_code"], "code1")
+            self.assertEqual(app.store.code_source(cc["id"], "access_code"), "preset")
+            # OrcaSlicer started again: nothing on disk, the first poll reads the preset.
+            again = FarmApp(store_dir, lambda message: None, list_presets=lambda: live)
+            self.assertEqual(again.store.get(cc["id"])["access_code"], "")
+            again.handle({"command": "init"})                  # the panel's first message, before any poll
+            self.assertEqual(again.store.get(cc["id"])["access_code"], "code1")
+            for root, _, names in os.walk(store_dir):
+                for name in names:
+                    with open(os.path.join(root, name), "rb") as handle:
+                        self.assertNotIn(b"code1", handle.read(), name)
 
     def test_paths_outside_orcaslicer_give_nothing(self):
         self.assertEqual(core.data_dir_of("/somewhere/else/file.py"), "")
@@ -2119,7 +2160,7 @@ class AppTests(unittest.TestCase):
         shown = [p for p in self.app.snapshot()["printers"] if p["id"] == self.p_cc2["id"]][0]
         self.assertNotIn("access_code", shown)
         self.assertNotIn("abc123", json.dumps(self.app.snapshot()))
-        self.assertTrue(shown["has_code"])
+        self.assertEqual(shown["code_from"], "typed")
         # The edit form sends an empty code: the saved one is kept. A typed one replaces it.
         form = {k: shown[k] for k in ("id", "name", "kind", "address", "model")}
         self.app.handle({"command": "save_printer", "printer": dict(form, access_code="", name="CC renamed")})
