@@ -2064,6 +2064,14 @@ class AppTests(unittest.TestCase):
         self.cc2.job_uuid_hidden, self.cc2.job_uuid = self.cc2.job_uuid, ""
         self.assertEqual(self._fresh_status(self.p_cc2)["last_job"], running)
 
+    def test_an_idle_panel_keeps_its_sliced_plates_marked_in_use(self):
+        self.slice()
+        old = time.time() - app_module.SLICE_KEEP_S - 60
+        os.utime(self.app.slice_dir, (old, old))
+        self.app._slice_touched = -1e9                    # (the touch is throttled to every few minutes)
+        self.app.handle({"command": "poll"})              # the panel's timer, no full refresh
+        self.assertGreater(os.path.getmtime(self.app.slice_dir), time.time() - 60)
+
     def test_the_u1_nozzle_size_is_learnt_from_the_printer(self):
         self.assertIsNone(self.app.store.get(self.p_u1["id"]).get("nozzle"))
         self._fresh_status(self.p_u1)

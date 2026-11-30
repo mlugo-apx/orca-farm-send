@@ -4445,6 +4445,11 @@ class FarmApp:
         if self.refresh_current():
             self.post_state()
         self._mark_running()
+        if self.jobs:
+            # On every poll, not only when the whole panel refreshes: an idle panel can go more than
+            # SLICE_KEEP_S without a full refresh, and another window starting then removed this window's
+            # sliced copies as abandoned (2026-11-30: plates held since the day before were gone).
+            self._touch_slice_dir()
         self.poll()
 
     def _mark_running(self):
