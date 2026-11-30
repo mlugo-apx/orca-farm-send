@@ -312,6 +312,49 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(core.filament_variants("PLA Matte"), {"MATTE"})
         self.assertEqual(core.filament_variants("Prometheus"), set())     # whole words only
 
+    def test_access_codes_live_in_their_own_owner_only_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "farm_send_printers.json")
+            # A list saved before 0.5.2 holds the code inline: it still loads, and the next save moves it.
+            with open(path, "w") as handle:
+                json.dump({"version": 1, "printers": [{"id": "p1", "name": "CC", "kind": core.KIND_CC2, "address": "10.0.0.5",
+                                                       "model": "Centauri Carbon 2", "access_code": "s3cret"}]}, handle)
+            store = core.PrinterStore(path)
+            self.assertEqual(store.get("p1")["access_code"], "s3cret")
+            store.save()
+            with open(path) as handle:
+                self.assertNotIn("s3cret", handle.read())
+            secrets = os.path.join(folder, "farm_send_printers_secrets.json")
+            self.assertEqual(stat.S_IMODE(os.stat(secrets).st_mode), 0o600)
+            with open(secrets) as handle:
+                self.assertEqual(json.load(handle), {"p1": {"access_code": "s3cret"}})
+            self.assertEqual(core.PrinterStore(path).get("p1")["access_code"], "s3cret")
+            other = core.PrinterStore(path)                       # another window sees a changed code
+            time.sleep(0.02)
+            store.upsert(dict(store.get("p1"), access_code="n3w"))
+            self.assertTrue(other.sync())
+            self.assertEqual(other.get("p1")["access_code"], "n3w")
+
+    def test_codes_stay_in_the_list_while_an_older_window_still_reads_them_there(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "windows"))
+            mark = os.path.join(folder, "windows", "old.json")
+            with open(mark, "w") as handle:
+                json.dump({"version": "0.5.2", "seen": time.time()}, handle)
+            self.assertTrue(core.older_windows_running(folder, "0.5.3"))
+            self.assertFalse(core.older_windows_running(folder, "0.5.2"))
+            self.assertFalse(core.older_windows_running(folder, "0.5.3", now=time.time() + 600))   # gone a while
+            path = os.path.join(folder, "farm_send_printers.json")
+            store = core.PrinterStore(path)
+            store.keep_inline = True
+            store.upsert({"name": "CC", "kind": core.KIND_CC2, "address": "10.0.0.5", "model": "Centauri Carbon 2", "access_code": "s3cret"})
+            with open(path) as handle:
+                self.assertIn("s3cret", handle.read())            # an older window can still reach the printer
+            store.keep_inline = False
+            store.save()
+            with open(path) as handle:
+                self.assertNotIn("s3cret", handle.read())
+
     def test_store_roundtrip_and_permissions(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "p.json")
@@ -2071,6 +2114,18 @@ class AppTests(unittest.TestCase):
         self.app._slice_touched = -1e9                    # (the touch is throttled to every few minutes)
         self.app.handle({"command": "poll"})              # the panel's timer, no full refresh
         self.assertGreater(os.path.getmtime(self.app.slice_dir), time.time() - 60)
+
+    def test_the_panel_never_receives_access_codes(self):
+        shown = [p for p in self.app.snapshot()["printers"] if p["id"] == self.p_cc2["id"]][0]
+        self.assertNotIn("access_code", shown)
+        self.assertNotIn("abc123", json.dumps(self.app.snapshot()))
+        self.assertTrue(shown["has_code"])
+        # The edit form sends an empty code: the saved one is kept. A typed one replaces it.
+        form = {k: shown[k] for k in ("id", "name", "kind", "address", "model")}
+        self.app.handle({"command": "save_printer", "printer": dict(form, access_code="", name="CC renamed")})
+        self.assertEqual(self.app.store.get(self.p_cc2["id"])["access_code"], "abc123")
+        self.app.handle({"command": "save_printer", "printer": dict(form, access_code="zz9")})
+        self.assertEqual(self.app.store.get(self.p_cc2["id"])["access_code"], "zz9")
 
     def test_the_u1_nozzle_size_is_learnt_from_the_printer(self):
         self.assertIsNone(self.app.store.get(self.p_u1["id"]).get("nozzle"))

@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
+from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, older_windows_running, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_event, strip_model_suffix, validate_printer, part_name)
 # BUNDLE-STRIP-END
@@ -92,6 +92,7 @@ class FarmApp:
     def __init__(self, storage_dir, post, notify=None, preset_dirs=(), default_name=None, spawn=None,
                  read_presets=None, apply_presets=None, list_presets=None, window_id=None):
         self.store = PrinterStore(os.path.join(storage_dir, STORE_FILE))
+        self.store.keep_inline = older_windows_running(storage_dir, self.version())
         set_shared_dir(storage_dir)   # every OrcaSlicer window shares one client slot per CC2
         self.storage_dir = storage_dir
         self.newer = ""           # a newer Farm Send recorded in the storage folder than this window runs
@@ -632,7 +633,9 @@ class FarmApp:
                 job_for[printer["id"]] = match["id"] if match else None
             return {
                 "command": "state",
-                "printers": [dict({k: p.get(k, "") for k in ("id", "name", "kind", "address", "model", "access_code", "api_key")}, nozzle=p.get("nozzle"))
+                # Access codes and API keys never go to the panel's page: it only learns whether one is saved.
+                "printers": [dict({k: p.get(k, "") for k in ("id", "name", "kind", "address", "model")}, nozzle=p.get("nozzle"),
+                                  has_code=bool(p.get("access_code")), has_key=bool(p.get("api_key")))
                              for p in self.store.printers],
                 "jobs": [self._job_view(job) for job in self.jobs],
                 "job_for": job_for,
@@ -739,6 +742,7 @@ class FarmApp:
         if now - getattr(self, "_marked_at", -1e9) < 60:
             return
         self._marked_at = now
+        self.store.keep_inline = older_windows_running(self.storage_dir, self.version())
         folder = os.path.join(self.storage_dir, "windows")
         try:
             os.makedirs(folder, exist_ok=True)
@@ -894,9 +898,20 @@ class FarmApp:
         # The selection is re-read on the next poll, which runs on the UI thread.
         self.post_state()
 
+    def _with_saved_secrets(self, incoming):
+        """The form sends a code or key only when one is typed: an empty field keeps the saved one."""
+        incoming = dict(incoming or {})
+        existing = self.store.get(incoming.get("id")) if incoming.get("id") else None
+        if existing is not None:
+            for key in ("access_code", "api_key"):
+                if not str(incoming.get(key) or "").strip() and existing.get(key):
+                    incoming[key] = existing[key]
+        return incoming
+
     def _cmd_test_printer(self, message):
         try:
-            printer = validate_printer(dict(message.get("printer") or {}, model=(message.get("printer") or {}).get("model") or "?"))
+            sent = self._with_saved_secrets(message.get("printer"))
+            printer = validate_printer(dict(sent, model=sent.get("model") or "?"))
             info = make_client(printer, timeout=4).identify()
             model = info.get("model", "")
             text = "Connected: %s%s" % (model or "printer", (" · firmware " + info["firmware"]) if info.get("firmware") else "")
@@ -907,7 +922,7 @@ class FarmApp:
             self.post({"command": "form_result", "ok": False, "text": "OrcaSlicer blocked the connection. Approve the prompt and test again."})
 
     def _cmd_save_printer(self, message):
-        incoming = message.get("printer") or {}
+        incoming = self._with_saved_secrets(message.get("printer"))
         # The edit form shows only some fields: keep the others (the nozzle size from the presets or the
         # printer, test ports) instead of dropping them on every edit.
         existing = self.store.get(incoming.get("id")) if isinstance(incoming, dict) and incoming.get("id") else None

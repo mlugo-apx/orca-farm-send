@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+- Printer access codes and API keys are kept in a file of their own (`farm_send_printers_secrets.json`, owner-only) instead of inside the printer list, and they never reach the panel's page: the edit form shows "saved" and keeps the code when the field is left empty; typing a new one replaces it. A printer list saved by an earlier version is moved over on its next save; while another OrcaSlicer window still runs an older Farm Send, the codes stay in the list as well, so that window can still reach the printers.
+
 ## 0.5.2
 
 - **Fix:** an OrcaSlicer window left idle for half a day no longer loses its sliced plates when another window starts. The plates' folder was only marked in use when the whole panel refreshed, so a window opened later took it for abandoned and removed it.

@@ -412,7 +412,7 @@
   }
 
   function editPrinter(printer) {
-    var p = printer || { id: "", name: "", kind: "moonraker", address: "", model: "", access_code: "", api_key: "" };
+    var p = printer || { id: "", name: "", kind: "moonraker", address: "", model: "", has_code: false, has_key: false };
     showDialog(
       "<h4>" + (printer ? "Edit printer" : "Add printer") + "</h4>" +
       "<label class='field'>Name<input id='f-name' value='" + esc(p.name) + "' placeholder='U1 #3'></label>" +
@@ -423,8 +423,11 @@
       "<p class='small warn' id='row-cc1' style='margin:4px 0 0'>Experimental: never run on a real Centauri Carbon by the developer. " +
         "It checks status, uploads and starts prints; nothing else. Watch the first prints, and turn on the debug log in Settings (&#9881;) so you can report what happened.</p>" +
       "<label class='field'>IP address or host name<input id='f-address' value='" + esc(p.address) + "' placeholder='192.168.1.50'></label>" +
-      "<label class='field' id='row-code'>Access code<input id='f-code' value='" + esc(p.access_code) + "' placeholder='shown on the printer screen'></label>" +
-      "<label class='field' id='row-key'>API key (leave empty if none)<input id='f-key' value='" + esc(p.api_key) + "'></label>" +
+      // Saved codes are never sent to this page: an empty field keeps the saved one, typing replaces it.
+      "<label class='field' id='row-code'>Access code<input id='f-code' type='password' autocomplete='off' value='' placeholder='" +
+        (p.has_code ? "saved \u00b7 leave empty to keep it" : "shown on the printer screen") + "'></label>" +
+      "<label class='field' id='row-key'>API key<input id='f-key' type='password' autocomplete='off' value='' placeholder='" +
+        (p.has_key ? "saved \u00b7 leave empty to keep it" : "leave empty if none") + "'></label>" +
       "<label class='field'>Printer model<input id='f-model' value='" + esc(p.model) + "' placeholder='filled in by Test connection'></label>" +
       "<p class='small muted' style='margin:6px 0 0'>Only G-code sliced for this model can be sent here.</p>" +
       "<p class='small' id='f-result' style='min-height:16px;margin:8px 0 0'></p>" +

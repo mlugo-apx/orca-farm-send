@@ -2782,12 +2782,17 @@ def auto_open_done(folder):
         pass
 
 
+PRINTER_SECRETS = ("access_code", "api_key")     # kept in <printers file>_secrets.json, never in the list
+
+
 class PrinterStore:
-    """Printers saved as JSON in the plugin's storage folder. The file holds LAN access codes,
-    so it is written with owner-only permissions."""
+    """Printers saved as JSON in the plugin's storage folder. Their LAN access codes and API keys are kept
+    in a second, owner-only file beside it (<name>_secrets.json) that changes only when a printer is edited;
+    in memory each printer carries its codes as before."""
 
     def __init__(self, path):
         self.path = path
+        self.secrets_path = os.path.splitext(path)[0] + "_secrets.json"
         self._lock = threading.Lock()
         self.printers = []
         self.combos = {}
@@ -2797,15 +2802,21 @@ class PrinterStore:
         self.debug_until = 0.0      # the debug log records until this time (epoch seconds); 0 = off
         self._stamp = None
         self.problem = ""           # why the file could not be read; saving is refused while set
+        # True while an OrcaSlicer window runs a Farm Send from before 0.5.3: it reads the codes from the
+        # printer list only, so they are kept there too until every window has the new version.
+        self.keep_inline = False
         self.load()
 
     def sync(self):
         """Pick up what another OrcaSlicer window saved. Called before every change, so a change made
         here is applied on top of the other window's and neither is lost. True when it reloaded."""
-        if file_stamp(self.path) == self._stamp:
+        if self._stamps() == self._stamp:
             return False
         self.load()
         return True
+
+    def _stamps(self):
+        return (file_stamp(self.path), file_stamp(self.secrets_path))
 
     def set_cleanup(self, rule):
         self.sync()
@@ -2835,9 +2846,10 @@ class PrinterStore:
         self.video_cleanup = dict(DEFAULT_CLEANUP)
         self.auto_open = True
         self.debug_until = 0.0
-        self._stamp = file_stamp(self.path)
+        self._stamp = self._stamps()
         try:
             data = read_store(self.path)
+            secrets = read_store(self.secrets_path) or {}
         except StoreUnreadable as error:
             self.problem = str(error)
             return                  # keep what this window holds; nothing is saved over the file
@@ -2845,6 +2857,13 @@ class PrinterStore:
         try:
             data = data or {}
             self.printers = [p for p in data.get("printers", []) if isinstance(p, dict) and p.get("id")]
+            # Access codes and API keys live in a file of their own (since 0.5.2); a printer list saved
+            # earlier still holds them inline, and the next save moves them.
+            for printer in self.printers:
+                kept = secrets.get(printer["id"]) if isinstance(secrets.get(printer["id"]), dict) else {}
+                for key in PRINTER_SECRETS:
+                    if not printer.get(key) and isinstance(kept.get(key), str) and kept[key]:
+                        printer[key] = kept[key]
             combos = data.get("combos", {})
             if isinstance(combos, dict):
                 self.combos = {key: value for key, value in combos.items() if isinstance(value, dict) and value.get("printer")}
@@ -2860,12 +2879,16 @@ class PrinterStore:
         if self.problem and not self.problem.startswith("Saved printers were damaged"):
             raise FarmError("Not saved: " + self.problem)
         with self._lock:
-            # Created owner-only in one step: the file holds access codes, so it must never exist
-            # with wider permissions, and O_NOFOLLOW refuses a symlink planted at the temp name.
-            replace_private(self.path, json.dumps({"version": 1, "printers": self.printers, "combos": self.combos,
+            # The codes go to a file of their own, written first so they are never lost between the two writes.
+            # Both are created owner-only in one step, and O_NOFOLLOW refuses a symlink planted at a temp name.
+            secrets = {p["id"]: {key: p[key] for key in PRINTER_SECRETS if p.get(key)} for p in self.printers}
+            replace_private(self.secrets_path, json.dumps({key: value for key, value in secrets.items() if value}, indent=1))
+            plain = [dict(p) if self.keep_inline else {key: value for key, value in p.items() if key not in PRINTER_SECRETS}
+                     for p in self.printers]
+            replace_private(self.path, json.dumps({"version": 1, "printers": plain, "combos": self.combos,
                                             "cleanup": self.cleanup, "video_cleanup": self.video_cleanup,
                                             "auto_open": self.auto_open, "debug_until": self.debug_until}, indent=2))
-            self._stamp = file_stamp(self.path)
+            self._stamp = self._stamps()
 
     def get(self, printer_id):
         for printer in self.printers:
@@ -3582,6 +3605,27 @@ def newest_installed(storage_dir):
     except (OSError, ValueError, AttributeError):
         return ""
     return str(value) if version_key(value) else ""
+
+
+def older_windows_running(storage_dir, version, now=None, recent=180):
+    """True when another open OrcaSlicer window noted a Farm Send older than `version` in the last `recent`
+    seconds (each open panel writes windows/<id>.json about once a minute)."""
+    folder = os.path.join(storage_dir, "windows")
+    now = time.time() if now is None else now
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    for name in names:
+        try:
+            with open(os.path.join(folder, name), "r", encoding="utf-8") as handle:
+                mark = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if (isinstance(mark, dict) and now - float(mark.get("seen") or 0) < recent
+                and version_key(str(mark.get("version") or "")) < version_key(version)):
+            return True
+    return False
 
 
 def record_version(storage_dir, version):
