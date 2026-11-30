@@ -1073,9 +1073,46 @@ class ElegooCC2:
 
     def status(self):
         with self._session() as session:
-            out = normalize_cc2_status(session.request(CC2_GET_BASIC_INFO, {}))
+            info = session.request(CC2_GET_BASIC_INFO, {})
+            out = normalize_cc2_status(info)
             out["tools"] = [{key: roll.get(key) for key in ("slot", "color", "type", "name", "loaded")} for roll in self._rolls(session)]
+            out["last_job"], out["last_job_file"] = self._last_job(session, info)
             return out
+
+    def forget_last_job(self):
+        """Read the newest job afresh next time (after Farm Send itself removed history entries)."""
+        _CC2_LAST_JOBS.pop((self.host, self.mqtt_port), None)
+
+    def _last_job(self, session, info):
+        """(id, file) of the printer's newest job, or (None, ""). Read on both CC2s, 2026-11-29/30: a job's
+        print_status.uuid while it runs becomes its history task_id when it ends; an idle printer reports an
+        empty uuid, and the newest history entry is the job it last ran, also after a power cycle. The
+        history (up to 50 entries) is read at most once a minute while idle."""
+        status = (info or {}).get("print_status") or {}
+        uuid_now = str(status.get("uuid") or "")
+        if uuid_now:
+            known = (uuid_now, str(status.get("filename") or ""), time.monotonic(), True)
+            _CC2_LAST_JOBS[(self.host, self.mqtt_port)] = known
+            return known[0], known[1]
+        known = _CC2_LAST_JOBS.get((self.host, self.mqtt_port))
+        if known is not None and known[3]:
+            # The job seen running has just ended: its uuid is now its history id (measured), so keep it instead
+            # of a history read that may not list it yet.
+            known = (known[0], known[1], time.monotonic(), False)
+            _CC2_LAST_JOBS[(self.host, self.mqtt_port)] = known
+        if known is None or time.monotonic() - known[2] > 60:
+            try:
+                reply = session.request(CC2_GET_HISTORY, {}, timeout=10)
+                tasks = [t for t in (reply.get("history_task_list") or []) if isinstance(t, dict) and t.get("task_id")]
+                # Newest by start time when the printer gives it (the list has always been oldest first).
+                if all(isinstance(t.get("begin_time"), (int, float)) for t in tasks):
+                    tasks.sort(key=lambda t: t["begin_time"])
+                newest = tasks[-1] if tasks else {}
+                known = (str(newest.get("task_id") or "") or None, str(newest.get("task_name") or ""), time.monotonic(), False)
+                _CC2_LAST_JOBS[(self.host, self.mqtt_port)] = known
+            except FarmError:
+                return (known[0], known[1]) if known else (None, "")
+        return known[0], known[1]
 
     def _rolls(self, session):
         """The rolls in the Canvas unit, or [] for a printer without one. A printer that does not
@@ -1258,6 +1295,7 @@ class ElegooCC2:
 
 
 _CC2_NO_ROLLS = set()
+_CC2_LAST_JOBS = {}        # {(host, mqtt port): (newest job id or None, its file, monotonic time read, read while printing)}
 _CC2_LAYERS = {}           # {printer address: {history task id: layer count, 0 when unknown}}
 CC2_MAX_LAYERS = 20000
 CC2_LAYERS_FILE = "farm_send_cc2_layers.json"

@@ -1748,6 +1748,7 @@ class SharedSlotTests(unittest.TestCase):
 
 class AppTests(unittest.TestCase):
     def setUp(self):
+        core._CC2_LAST_JOBS.clear()     # no newest-job cache carried over from another test's fake printer
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.orca_tmp = tempfile.TemporaryDirectory()      # stands in for OrcaSlicer's temp folder
@@ -1999,6 +2000,69 @@ class AppTests(unittest.TestCase):
         self.assertIn("refused", sent["text"])
         self.assertNotIn("may have started", sent["text"])
         self.assertIsNone(self.app.starts.entry(cc1["id"]))
+
+    def test_a_centauri_carbon_2_print_that_ran_unseen_makes_the_bed_need_clearing(self):
+        # Read on the real CC2s, 2026-11-29/30: the running job's uuid becomes its history id when it ends,
+        # an idle printer reports no uuid, and the newest history entry survives a power cycle.
+        pid = self.p_cc2["id"]
+        self.cc2.history.append({"task_id": "earlier-job", "task_name": "earlier.gcode", "task_status": 1})
+        core._CC2_LAST_JOBS.clear()
+        self.assertFalse(self._fresh_status(self.p_cc2)["needs_clearing"])
+        self.assertEqual(self.app.bed_jobs.get(pid), "earlier-job")
+        self.cc2.history.append({"task_id": "screen-job-1", "task_name": "at_the_screen.gcode", "task_status": 1})
+        core._CC2_LAST_JOBS.clear()                                      # (the idle history is read once a minute)
+        self.assertTrue(self._fresh_status(self.p_cc2)["needs_clearing"])
+        self.app.handle({"command": "bed_cleared", "id": pid})
+        self.assertEqual(self.app.bed_jobs.get(pid), "screen-job-1")
+        self.slice(CC2_GCODE)
+        (sent,) = self.send([self.p_cc2], True)
+        self.assertTrue(sent["started"], sent)
+        running = self._fresh_status(self.p_cc2)
+        self.assertEqual(running["last_job"], self.cc2.job_uuid)      # the live job id while printing
+        self.assertEqual(self.app.bed_jobs.get(pid), self.cc2.job_uuid)
+
+    def test_a_note_cleared_in_one_window_leaves_every_window(self):
+        # 2026-11-30: beds cleared in one OrcaSlicer window left "finished ..." on the cards of the others.
+        pid, other_pid = self.p_u1["id"], self.p_u1b["id"]
+        other = FarmApp(self.folder.name, [].append, lambda level, text: None, default_name=lambda: "widget.stl")
+        for app in (self.app, other):
+            app.notices[pid] = {"level": "info", "text": "U1 #1 finished x", "at": time.time() - 60, "file": "x.gcode", "state": "idle"}
+            app._save_notices()
+        time.sleep(0.02)
+        other.handle({"command": "bed_cleared", "id": pid})              # cleared in the other window
+        self.assertTrue(self.app._sync_notices())
+        self.assertNotIn(pid, self.app.notices)
+        # A save in one window keeps a note the other window has just added.
+        other.notices[other_pid] = {"level": "info", "text": "U1 #2 finished y", "at": time.time(), "file": "y.gcode", "state": "idle"}
+        other._save_notices()
+        self.app._save_notices()
+        self.assertIn(other_pid, self.app._load_notices())
+
+    def test_a_note_cleared_elsewhere_is_not_written_back_by_this_window(self):
+        pid, other_pid = self.p_u1["id"], self.p_u1b["id"]
+        other = FarmApp(self.folder.name, [].append, lambda level, text: None, default_name=lambda: "widget.stl")
+        for app in (self.app, other):
+            app.notices[pid] = {"level": "info", "text": "U1 #1 finished x", "at": time.time() - 60, "file": "x.gcode", "state": "idle"}
+            app._save_notices()
+        time.sleep(0.02)
+        other.handle({"command": "bed_cleared", "id": pid})
+        # This window saves (another printer finished) before its next poll would have synced.
+        self.app.notices[other_pid] = {"level": "info", "text": "U1 #2 finished y", "at": time.time(), "file": "y.gcode", "state": "idle"}
+        self.app._save_notices()
+        self.assertNotIn(pid, self.app._load_notices())
+        self.assertNotIn(pid, self.app.notices)
+
+    def test_a_cc2_job_that_just_ended_keeps_its_id_while_the_history_catches_up(self):
+        pid = self.p_cc2["id"]
+        self.cc2.history.append({"task_id": "earlier-job", "task_name": "earlier.gcode", "task_status": 1})
+        self._fresh_status(self.p_cc2)
+        self.slice(CC2_GCODE)
+        (sent,) = self.send([self.p_cc2], True)
+        running = self._fresh_status(self.p_cc2)["last_job"]
+        self.cc2.status_code = 1                       # ended; the fake has not written its history line yet
+        real = self.cc2.history
+        self.cc2.job_uuid_hidden, self.cc2.job_uuid = self.cc2.job_uuid, ""
+        self.assertEqual(self._fresh_status(self.p_cc2)["last_job"], running)
 
     def test_the_u1_nozzle_size_is_learnt_from_the_printer(self):
         self.assertIsNone(self.app.store.get(self.p_u1["id"]).get("nozzle"))
@@ -2502,6 +2566,21 @@ class AppTests(unittest.TestCase):
         self.assertEqual(sorted(self.cc2.media), ["picture/new.gcode20261119/%04d.jpeg" % index for index in range(3)])
         self.assertEqual([task["task_name"] for task in self.cc2.history], ["new.gcode20261119"])
         self.assertEqual(len(self.cc2.files), 2)      # the G-code is untouched
+
+    def test_removing_the_newest_cc2_recording_does_not_make_the_bed_need_clearing(self):
+        # Review 2026-11-30: a recording takes its history line with it, so the newest job looked different.
+        pid = self.p_cc2["id"]
+        self._cc2_film("older.gcode20261101", 9)
+        self._cc2_film("newest.gcode20261120", 3)
+        core._CC2_LAST_JOBS.clear()
+        self.assertFalse(self._read(self.p_cc2)["needs_clearing"])
+        self.assertEqual(self.app.bed_jobs.get(pid), "id-newest.gcode20261120")
+        self.app.handle({"command": "save_cleanup", "kind": "videos", "rule": {"mode": "age", "days": 1}})
+        self.app.handle({"command": "cleanup", "kind": "videos", "printer_ids": [pid]})
+        self.assertTrue(wait_for(lambda: not self.app.sends.get(pid, {"active": True})["active"]))
+        self.assertEqual(self.cc2.history, [])
+        self.cc2.history.append({"task_id": "id-older-kept", "task_name": "x", "begin_time": 1, "task_status": 1})
+        self.assertFalse(self._read(self.p_cc2)["needs_clearing"])
 
     def test_cc2_video_cleanup_asks_only_for_frames_up_to_the_layer_count(self):
         core._CC2_LAYERS.clear()

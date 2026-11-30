@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import uuid
 import os
 import re
 import socket
@@ -225,6 +226,7 @@ class FakeCC2:
         # rolls in the Canvas unit as (color, type); [] = no Canvas connected; None = the printer never answers
         self.rolls = [("#000000", "PETG"), ("#FFFFFF", "PETG"), ("#898989", "PETG"), ("#F88D36", "PETG")]
         self.history = []      # print history entries, as the printer lists them
+        self.job_uuid, self.job_file = "", ""   # the running (or last started) job
         self.media = set()     # files outside the G-code folder: "video/<name>.mp4", "picture/<name>/0000.jpeg"
         self.media_stuck = set()   # media files the printer keeps although it answers "ok"
         self.layers = {}       # {G-code name: layer count} that file details report
@@ -408,8 +410,12 @@ class FakeCC2:
         method, params = body.get("method"), body.get("params") or {}
         if method == 1002:
             printing = self.status_code == 2
+            # As on the real printer: a job's uuid while it runs becomes its history task_id once it ends.
+            if not printing and self.job_uuid and not any(t.get("task_id") == self.job_uuid for t in self.history):
+                self.history.append({"task_id": self.job_uuid, "task_name": self.job_file, "task_status": 1})
             result = {"error_code": 0, "machine_status": {"status": self.status_code, "progress": self.progress if self.progress is not None else (40 if printing else 0), "exception_status": []},
-                      "print_status": {"filename": (self.started[-1].split("/")[-1] if self.started else "busy.gcode") if printing else "", "remaining_time_sec": 1200, "state": "printing" if printing else ""},
+                      "print_status": {"uuid": self.job_uuid if printing else "",
+                                       "filename": (self.started[-1].split("/")[-1] if self.started else "busy.gcode") if printing else "", "remaining_time_sec": 1200, "state": "printing" if printing else ""},
                       "extruder": {"temperature": 250, "target": 250}, "heater_bed": {"temperature": 70, "target": 70}}
         elif method == 1036:
             result = {"error_code": 0, "history_task_list": list(self.history)}
@@ -439,6 +445,7 @@ class FakeCC2:
             else:
                 self.started.append(params["filename"])
                 self.status_code = 2
+                self.job_uuid, self.job_file = uuid.uuid4().hex, params["filename"]
                 result = {"error_code": 0}
         elif method == 1044:
             names = list(self.files)   # paged like the real printer: at most 100 per request

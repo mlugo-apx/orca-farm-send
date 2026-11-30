@@ -1094,9 +1094,46 @@ class ElegooCC2:
 
     def status(self):
         with self._session() as session:
-            out = normalize_cc2_status(session.request(CC2_GET_BASIC_INFO, {}))
+            info = session.request(CC2_GET_BASIC_INFO, {})
+            out = normalize_cc2_status(info)
             out["tools"] = [{key: roll.get(key) for key in ("slot", "color", "type", "name", "loaded")} for roll in self._rolls(session)]
+            out["last_job"], out["last_job_file"] = self._last_job(session, info)
             return out
+
+    def forget_last_job(self):
+        """Read the newest job afresh next time (after Farm Send itself removed history entries)."""
+        _CC2_LAST_JOBS.pop((self.host, self.mqtt_port), None)
+
+    def _last_job(self, session, info):
+        """(id, file) of the printer's newest job, or (None, ""). Read on both CC2s, 2026-11-29/30: a job's
+        print_status.uuid while it runs becomes its history task_id when it ends; an idle printer reports an
+        empty uuid, and the newest history entry is the job it last ran, also after a power cycle. The
+        history (up to 50 entries) is read at most once a minute while idle."""
+        status = (info or {}).get("print_status") or {}
+        uuid_now = str(status.get("uuid") or "")
+        if uuid_now:
+            known = (uuid_now, str(status.get("filename") or ""), time.monotonic(), True)
+            _CC2_LAST_JOBS[(self.host, self.mqtt_port)] = known
+            return known[0], known[1]
+        known = _CC2_LAST_JOBS.get((self.host, self.mqtt_port))
+        if known is not None and known[3]:
+            # The job seen running has just ended: its uuid is now its history id (measured), so keep it instead
+            # of a history read that may not list it yet.
+            known = (known[0], known[1], time.monotonic(), False)
+            _CC2_LAST_JOBS[(self.host, self.mqtt_port)] = known
+        if known is None or time.monotonic() - known[2] > 60:
+            try:
+                reply = session.request(CC2_GET_HISTORY, {}, timeout=10)
+                tasks = [t for t in (reply.get("history_task_list") or []) if isinstance(t, dict) and t.get("task_id")]
+                # Newest by start time when the printer gives it (the list has always been oldest first).
+                if all(isinstance(t.get("begin_time"), (int, float)) for t in tasks):
+                    tasks.sort(key=lambda t: t["begin_time"])
+                newest = tasks[-1] if tasks else {}
+                known = (str(newest.get("task_id") or "") or None, str(newest.get("task_name") or ""), time.monotonic(), False)
+                _CC2_LAST_JOBS[(self.host, self.mqtt_port)] = known
+            except FarmError:
+                return (known[0], known[1]) if known else (None, "")
+        return known[0], known[1]
 
     def _rolls(self, session):
         """The rolls in the Canvas unit, or [] for a printer without one. A printer that does not
@@ -1279,6 +1316,7 @@ class ElegooCC2:
 
 
 _CC2_NO_ROLLS = set()
+_CC2_LAST_JOBS = {}        # {(host, mqtt port): (newest job id or None, its file, monotonic time read, read while printing)}
 _CC2_LAYERS = {}           # {printer address: {history task id: layer count, 0 when unknown}}
 CC2_MAX_LAYERS = 20000
 CC2_LAYERS_FILE = "farm_send_cc2_layers.json"
@@ -3829,6 +3867,8 @@ class FarmApp:
         # so a plugin reload (or an OrcaSlicer restart) does not drop "U1-1 finished ..." from the card.
         self._notices_path = os.path.join(storage_dir, NOTICES_FILE)
         self.notices = self._load_notices()
+        self._notices_stamp = file_stamp(self._notices_path)
+        self._notes_cleared = {}       # printer id -> when this window took its note off (saved to the file)
         self.sends = {}           # printer id -> {active, text, percent, ok}
         self._cancel = {}
         # Slicing presets. read_presets() must run on the UI thread and returns the current selection
@@ -3883,12 +3923,62 @@ class FarmApp:
     def _save_notices(self):
         """Write the card notes down, whole, through a temporary file. Never breaks a status read."""
         with self._jobs_save_lock:
+            # First follow what other windows changed (a note cleared there must not be written back), then
+            # merge with the file instead of writing over it: another window may have noted a print this window
+            # has not seen end. Only notes this window took off are removed (and not one noted after that).
+            self._sync_notices(locked=True)
+            saved = self._load_notices()
             with self.lock:
+                cleared, self._notes_cleared = dict(self._notes_cleared), {}
                 notes = {key: dict(value) for key, value in self.notices.items()}
+            for printer_id, when in cleared.items():
+                if printer_id in saved and saved[printer_id].get("at", 0) <= when:
+                    del saved[printer_id]
+            for printer_id, note in notes.items():
+                if printer_id not in saved or note.get("at", 0) >= saved[printer_id].get("at", 0):
+                    saved[printer_id] = note
             try:
-                replace_private(self._notices_path, json.dumps(notes))
+                replace_private(self._notices_path, json.dumps(saved))
+                self._notices_stamp = file_stamp(self._notices_path)
             except OSError:
                 pass
+
+    def _sync_notices(self, locked=False):
+        if not locked:
+            with self._jobs_save_lock:
+                return self._sync_notices(locked=True)
+        return self._sync_notices_now()
+
+    def _sync_notices_now(self):
+        """Follow the card notes another OrcaSlicer window saved. A note this window shows that the file no
+        longer has, and that is older than the file, was cleared there (Bed cleared): it goes here too.
+        Before 0.5.2 such notes stayed on the cards of every other window. Returns True when a note changed."""
+        stamp = file_stamp(self._notices_path)
+        if stamp == self._notices_stamp:
+            return False
+        self._notices_stamp = stamp
+        written = stamp[0] / 1e9 if stamp else time.time()
+        saved = self._load_notices()
+        changed = False
+        with self.lock:
+            for printer_id in list(self.notices):
+                if printer_id not in saved and self.notices[printer_id].get("at", 0) <= written:
+                    del self.notices[printer_id]
+                    status = self.status.get(printer_id)
+                    if status is not None and "notice" in status:
+                        self.status[printer_id] = {k: v for k, v in status.items() if k != "notice"}
+                    changed = True
+            for printer_id, note in saved.items():
+                mine = self.notices.get(printer_id)
+                if self.store.get(printer_id) is None:
+                    continue                    # a note of a printer removed meanwhile
+                if mine is None or note.get("at", 0) > mine.get("at", 0):
+                    self.notices[printer_id] = note
+                    status = self.status.get(printer_id)
+                    if status is not None:
+                        self.status[printer_id] = dict(status, notice=note)
+                    changed = True
+        return changed
 
     def _load_jobs(self):
         """Take back the plates this window held before the plugin was reloaded. Only plates whose
@@ -4438,13 +4528,13 @@ class FarmApp:
             # Clearing the bed is the user saying they have seen how the print ended, so the note
             # about it leaves the card too. A printer that is free should not show its last file.
             had_note = self.notices.pop(printer_id, None) is not None
+            self._notes_cleared[printer_id] = time.time()
             status = self.status.get(printer_id)
             if status is not None:
                 status = dict(status, needs_clearing=False)
                 status.pop("notice", None)
                 self.status[printer_id] = status
-        if had_note:
-            self._save_notices()
+        self._save_notices()          # also when this window had no note: another window may have saved one
         if status is not None:
             self.post({"command": "status", "id": printer_id, "status": status})
         if message.get("good") is not None:
@@ -4569,6 +4659,7 @@ class FarmApp:
                 table.pop(printer_id, None)
             self.cleaned.forget(printer_id)
             self.beds.forget(printer_id)
+            self._notes_cleared[printer_id] = time.time()
             self.bed_jobs.forget(printer_id)
         if had_note:
             self._save_notices()
@@ -5447,7 +5538,17 @@ class FarmApp:
                 self._set_send(printer_id, True, "Removing old recordings: %d of %d" % (done, total), percent=100.0 * done / max(1, total))
 
             progress(0, len(chosen))
-            client.delete_videos(chosen, progress=progress, cancelled=cancel.is_set)
+            try:
+                client.delete_videos(chosen, progress=progress, cancelled=cancel.is_set)
+            finally:
+                # A Centauri Carbon 2 recording takes its print-history entry with it. If that was the job noted
+                # when the bed was cleared, the newest job would look different and the bed would wrongly need
+                # clearing: note the newest job afresh instead.
+                removed = {item.get("task") for item in chosen if item.get("task")}
+                if removed and self.bed_jobs.get(printer_id) in removed:
+                    self.bed_jobs.forget(printer_id)
+                if removed and hasattr(client, "forget_last_job"):
+                    client.forget_last_job()
             left = client.list_videos() or []     # count what is really gone
             still = {item["name"] for item in left}
             gone = [item for item in chosen if item["name"] not in still]
@@ -5531,6 +5632,8 @@ class FarmApp:
     def poll(self, force=False, only=None):
         now = time.monotonic()
         todo = []
+        if self._sync_notices():
+            self.post_state()
         with self.lock:
             # A printer removed in another window (or anywhere else) must stop being asked at once.
             self.store.sync()
@@ -5641,6 +5744,7 @@ class FarmApp:
                     # Over once the printer moved on: the next print runs, a pause was resumed, an
                     # error was cleared. A note raised while printing stays for the rest of the print.
                     del self.notices[printer_id]
+                    self._notes_cleared[printer_id] = time.time()
                     notes_changed = True
             if printer_id in self.notices:
                 status["notice"] = self.notices[printer_id]
