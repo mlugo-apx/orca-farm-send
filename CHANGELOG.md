@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.5
+
+- **Each printer card picks its own plate.** When several plates are sliced for one printer type, every card shows plate buttons (1, 2, ...), and its Upload and Upload and print send that plate. Upload to all and Upload and print on all send each selected printer the plate on its card, so plate 1 to CC2-1 and plate 2 to CC2-2 is one send. Ticking a plate in the Plates list sets every card of that type back to it. A card keeps its plate number when that plate is sliced again, and follows OrcaSlicer's renumbering when a plate is deleted.
+- **Spread plates.** With two or more printers selected, Spread plates gives plate 1 to the first, plate 2 to the next, and so on. A printer whose nozzle, loaded material or loaded color does not suit a plate gets the next plate that suits it, or is skipped and named beside the button.
+- **A printer without the plate's filament says so.** The card warns, before anything is clicked, when the roll or toolhead its plate prints from is empty or holds a different material or color. An upload only onto such a printer reads "Uploaded ..., not started: ..." in amber instead of a plain "Uploaded".
+
 ## 0.5.4
 
 - **Printer access codes and API keys are no longer saved to disk.** Farm Send reads them from your OrcaSlicer printer presets (the code OrcaSlicer's own Send uses) into memory when the panel opens, and again about every 30 s, so a code changed in a preset is picked up without a restart. A code typed in a printer's edit form is used until OrcaSlicer closes; for one that should last, put it in that printer's preset. Codes saved by earlier versions are removed from the storage folder the first time the panel runs. The panel's page never receives a code: the edit form says where the one in use comes from (your preset, or typed this session) and keeps it when the field is left empty.

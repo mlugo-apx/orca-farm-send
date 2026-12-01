@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -2816,6 +2817,114 @@ class AppTests(unittest.TestCase):
         self.assertRegex(name, r"^widget_PETG_1h02m_\d{8}-\d{6}\.gcode$")
         self.assertEqual(self.u1.files[name].decode(), U1_GCODE)
         self.assertEqual(self.u1.started, [])
+
+    def slice_plate(self, plate, text):
+        """Slice one plate of a several-plate project, numbered as OrcaSlicer shows it."""
+        path = write(self.orca_tmp.name, ".1.%d.gcode" % plate, text)
+        self.app.on_slice_started()
+        self.app.on_gcode_exported(path, "", plate)
+        job = self.app.jobs[0]
+        self.assertTrue(wait_for(lambda: job["ready"] or job["error"]), job)
+        return job
+
+    def test_each_card_sends_the_plate_it_picked(self):
+        # 2026-12-01: plate 1 to one printer and plate 2 to the next took a tick, an upload, another tick
+        # and another upload. Each card now picks its own plate, and one Upload to all sends both.
+        one = self.slice_plate(1, U1_GCODE)
+        self.slice_plate(2, U1_GCODE + "; plate two\n")
+        u1, u1b = self.p_u1["id"], self.p_u1b["id"]
+        snapshot = self.app.snapshot()
+        self.assertEqual(snapshot["plate_choices"][u1], [1, 2])
+        self.assertEqual(snapshot["plate_choices"][self.p_cc2["id"]], [])
+        self.app.handle({"command": "pick_plate", "printer_id": u1, "plate": 1})
+        self.app.handle({"command": "pick_plate", "printer_id": u1b, "plate": 2})
+        self.assertEqual(self.app.snapshot()["picks"], {u1: 1, u1b: 2})
+        self.assertEqual(self._saved_picks(), {u1: 1, u1b: 2})                # a plugin reload keeps them
+        self.send([self.p_u1, self.p_u1b], start=False)
+        self.assertNotIn("plate two", list(self.u1.files.values())[0].decode())
+        self.assertIn("plate two", list(self.u1b.files.values())[0].decode())
+        # Re-slicing plate 2 keeps the card on plate 2: the pick is the plate number, not the slice.
+        again = self.slice_plate(2, U1_GCODE + "; plate two again\n")
+        self.assertEqual(self.app.snapshot()["job_for"][u1b], again["id"])
+        self.assertEqual(self.app.snapshot()["job_for"][u1], one["id"])
+        # A plate that is not held, or nonsense, puts the card back on the ticked plate.
+        self.app.handle({"command": "pick_plate", "printer_id": u1, "plate": 9})
+        self.app.handle({"command": "pick_plate", "printer_id": "nobody", "plate": 1})
+        self.assertEqual(self.app.snapshot()["picks"], {u1b: 2})
+        # Plate 1 deleted in OrcaSlicer: plate 2 becomes plate 1, and the card follows it.
+        self.app.handle({"command": "pick_plate", "printer_id": u1, "plate": 1})
+        self.app.plate_deleted(1)
+        self.assertEqual(self.app.snapshot()["picks"], {u1b: 1})
+        self.assertEqual(self.app.snapshot()["job_for"][u1b], again["id"])
+        # Ticking a plate in the Plates list sets every card of that type to it again.
+        self.slice_plate(2, U1_GCODE + "; new plate two\n")
+        self.app.handle({"command": "pick_plate", "printer_id": u1, "plate": 2})
+        self.app.handle({"command": "choose_plate", "id": again["id"]})
+        self.assertEqual(self.app.snapshot()["picks"], {})
+        self.assertEqual(self.app.snapshot()["job_for"][u1], again["id"])
+
+    def test_spread_plates_gives_each_printer_the_next_plate_and_skips_a_mismatch(self):
+        self.slice_plate(1, U1_GCODE)
+        self.slice_plate(2, U1_GCODE + "; plate two\n")
+        u1, u1b = self.p_u1["id"], self.p_u1b["id"]
+        self.u1.snapmaker = self.u1b.snapmaker = True                         # report their loaded filament
+        self._fresh_status(self.p_u1); self._fresh_status(self.p_u1b)
+        result = lambda: [p for p in self.posts if p.get("command") == "spread_result"][-1]
+        self.app.handle({"command": "spread_plates", "printer_ids": [u1, u1b, self.p_cc2["id"]]})
+        self.assertEqual(self.app.snapshot()["picks"], {u1: 1, u1b: 2})       # the CC2 has no plate: left out
+        self.assertTrue(result()["ok"])
+        self.assertIn("Plate 2 \u2192 U1 #2", result()["text"])
+        # U1 #2 now holds PLA where both plates print PETG: skipped, and it keeps the plate it had.
+        self.u1b.tools["filament_type"][1] = "PLA"
+        self._fresh_status(self.p_u1b)
+        self.app.handle({"command": "pick_plate", "printer_id": u1, "plate": 2})
+        self.app.handle({"command": "spread_plates", "printer_ids": [u1, u1b]})
+        self.assertEqual(self.app.snapshot()["picks"], {u1: 1, u1b: 2})
+        self.assertFalse(result()["ok"])
+        self.assertIn("Skipped: U1 #2 (toolhead 2 holds PLA", result()["text"])
+        # More printers than plates: the turn starts again at plate 1.
+        self.u1b.tools["filament_type"][1] = "PETG"
+        self._fresh_status(self.p_u1b)
+        self.app.handle({"command": "spread_plates", "printer_ids": [u1b, u1]})
+        self.assertEqual(self.app.snapshot()["picks"], {u1b: 1, u1: 2})
+        # A roll of the right material in the wrong color is skipped too.
+        self.u1b.tools["filament_color_rgba"][1] = "F88D36FF"                 # orange where the plates want white
+        self._fresh_status(self.p_u1b)
+        self.app.handle({"command": "spread_plates", "printer_ids": [u1, u1b]})
+        self.assertIn("Skipped: U1 #2 (toolhead 2 holds a different color", result()["text"])
+
+    def test_an_upload_onto_a_printer_without_the_plates_filament_says_it_was_not_started(self):
+        # 2026-12-01: an upload to CC2-2, which lacked the gray roll the plate prints from, read just
+        # "Uploaded", and was taken for a print that would run.
+        self.slice()
+        self.u1.snapmaker = True
+        self.u1.tools["filament_color_rgba"][1] = "898989FF"                  # gray where the plate wants white
+        self._fresh_status(self.p_u1)
+        (sent,) = self.send([self.p_u1], start=False)
+        self.assertTrue(sent["ok"] and sent["warn"], sent)
+        self.assertIn("not started: toolhead 2 holds a different color", sent["text"])
+        self.u1.tools["filament_color_rgba"][1] = "FFFFFFFF"
+        self._fresh_status(self.p_u1)
+        (sent,) = self.send([self.p_u1], start=False)
+        self.assertFalse(sent["warn"])
+        self.assertNotIn("not started", sent["text"])
+
+    def test_the_panel_takes_every_part_of_the_state_it_is_sent(self):
+        # 2026-12-01: 0.5.5's plate buttons never showed in OrcaSlicer: the panel copies the state's parts
+        # from a fixed list, and the new ones were not on it, while every test of the plugin passed.
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "panel.html"), encoding="utf-8") as handle:
+            page = handle.read()
+        listed = re.search(r'command === "state"\) \{\s*\[([^\]]*)\]', page)
+        self.assertIsNotNone(listed)
+        taken = set(re.findall(r'"(\w+)"', listed.group(1)))
+        for key in self.app.snapshot():
+            if key == "command":
+                continue
+            self.assertTrue(key in taken or re.search(r"message\.%s\b" % key, page), "the panel drops the state's %r" % key)
+
+    def _saved_picks(self):
+        with open(os.path.join(self.app.slice_dir, "jobs.json")) as handle:
+            return json.load(handle).get("picks")
 
     def test_plate_view_names_the_toolhead_and_colour(self):
         self.slice()

@@ -131,6 +131,7 @@ class FarmApp:
         self.library_dir = os.path.join(storage_dir, LIBRARY_DIR)
         self._library_cache, self._library_stamp = None, None
         self.chosen = {}        # printer type key -> id of the sliced plate its cards send
+        self.picks = {}         # printer id -> plate number its card sends instead (a plate number, so a re-slice keeps it)
         self._saved_names = {}  # md5 of a kept plate -> its item name, refreshed with every snapshot
         self._clear_slice_dir()
         self._load_jobs()
@@ -293,9 +294,12 @@ class FarmApp:
             chosen = saved.get("chosen") if isinstance(saved, dict) else None
             self.chosen = {k: v for k, v in (chosen.items() if isinstance(chosen, dict) else [])
                            if isinstance(k, str) and isinstance(v, str) and v in ids}
+            picks = saved.get("picks") if isinstance(saved, dict) else None
+            self.picks = {k: v for k, v in (picks.items() if isinstance(picks, dict) else [])
+                          if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 1}
             self.jobs = jobs
         except Exception:
-            self.jobs, self.chosen = [], {}
+            self.jobs, self.chosen, self.picks = [], {}, {}
 
     def _save_jobs(self):
         """Write down the plates this window holds, so a plugin reload does not lose them. Saved whole
@@ -305,14 +309,14 @@ class FarmApp:
             with self.lock:
                 rows = [dict({k: job.get(k) for k in JOB_SAVED_KEYS}, file=os.path.basename(job["path"]))
                         for job in self.jobs if job["ready"] and job["path"]]
-                chosen = dict(self.chosen)
+                chosen, picks = dict(self.chosen), dict(self.picks)
             path = os.path.join(self.slice_dir, JOBS_FILE)
             try:
                 if not rows:
                     self._remove_file(path)
                     return
                 os.makedirs(self.slice_dir, exist_ok=True)
-                replace_private(path, json.dumps({"jobs": rows, "chosen": chosen}))
+                replace_private(path, json.dumps({"jobs": rows, "chosen": chosen, "picks": picks}))
             except OSError:
                 pass      # the plates still work in this session; only a reload would lose them
 
@@ -547,6 +551,8 @@ class FarmApp:
             for job in self.jobs:
                 if isinstance(job.get("plate"), int) and job["plate"] > plate:
                     job["plate"] -= 1
+            # A card's own plate follows OrcaSlicer's renumbering; a card whose plate is gone sends the ticked one.
+            self.picks = {pid: (n - 1 if n > plate else n) for pid, n in self.picks.items() if n != plate}
         for job in gone:
             if job.get("path"):
                 self._remove_file(job["path"])
@@ -557,10 +563,19 @@ class FarmApp:
         """The sliced plate the printer's card sends: the one chosen for its type (the newest slice
         unless the user picked another plate), or None."""
         ready = [job for job in self.jobs if job["ready"] and model_matches(job["meta"].get("printer_model"), printer.get("model"))]
+        pick = self.picks.get(printer.get("id"))
+        for job in ready:
+            if pick is not None and job.get("plate") == pick:
+                return job
         for job in ready:
             if self.chosen.get(job["key"]) == job["id"]:
                 return job
         return ready[0] if ready else None
+
+    def _plates_for(self, printer):
+        """The sliced plates a printer could be sent, in plate order."""
+        return sorted((job for job in self.jobs if job["ready"] and model_matches(job["meta"].get("printer_model"), printer.get("model"))),
+                      key=lambda job: job.get("plate") or 0)
 
     def _chosen_plate(self, key):
         """Of the plates held for one printer type, the one its cards send."""
@@ -573,6 +588,91 @@ class FarmApp:
             job = next((j for j in self.jobs if j["id"] == message.get("id") and j["ready"]), None)
             if job is not None:
                 self.chosen[job["key"]] = job["id"]
+                # Ticking a plate in the Plates list sets every card of that type to it again.
+                self._drop_picks(job["key"])
+        self._save_jobs()
+        self.post_state()
+
+    def _drop_picks(self, key):
+        """Forget the cards' own plates for one printer type (called holding the lock)."""
+        for printer in self.store.printers:
+            if model_key(printer.get("model") or "") == key:
+                self.picks.pop(printer["id"], None)
+
+    def _cmd_pick_plate(self, message):
+        """One printer's card sends this plate number, whatever plate is ticked for its type."""
+        printer_id, plate = message.get("printer_id"), message.get("plate")
+        with self.lock:
+            printer = self.store.get(printer_id)
+            if printer is None:
+                return
+            if not (isinstance(plate, int) and not isinstance(plate, bool)) or \
+                    not any(job.get("plate") == plate for job in self._plates_for(printer)):
+                self.picks.pop(printer_id, None)
+            else:
+                self.picks[printer_id] = plate
+        self._save_jobs()
+        self.post_state()
+
+    def _plate_problem(self, printer, job):
+        """Why this plate should not go to this printer, judged from its nozzle and loaded filament, or ""."""
+        wrong = nozzle_mismatch(job["meta"].get("nozzle_diameter"), printer.get("nozzle"))
+        if wrong:
+            return wrong
+        tools = (self.status.get(printer["id"]) or {}).get("tools") or []
+        for filament in job["meta"].get("filaments") or []:
+            problem = toolhead_problem(tools, filament.get("slot"), filament.get("type"), filament.get("preset"))
+            if problem:
+                return problem.replace("toolhead", "roll") if printer.get("kind") == KIND_CC2 else problem
+        return ""
+
+    def _loaded_problem(self, printer, job):
+        """What the printer has loaded that does not suit the plate: the wrong or no material, or a
+        different color in a roll or toolhead the plate prints from. "" when it suits or cannot be seen."""
+        problem = self._plate_problem(printer, job)
+        if problem:
+            return problem
+        tools = (self.status.get(printer["id"]) or {}).get("tools") or []
+        for filament in job["meta"].get("filaments") or []:
+            problem = toolhead_color_problem(tools, filament.get("slot"), filament.get("color"))
+            if problem:
+                return problem.replace("toolhead", "roll") if printer.get("kind") == KIND_CC2 else problem
+        return ""
+
+    def _cmd_spread_plates(self, message):
+        """Give the listed printers the plates of their type in turn: plate 1 to the first, plate 2 to the
+        next, starting again at plate 1 when there are more printers than plates. A printer whose nozzle,
+        loaded material or loaded color does not suit the plate due gets the next plate that suits it; a printer no plate
+        suits is skipped and keeps what it had."""
+        given, skipped = [], []
+        with self.lock:
+            turn = {}                               # printer type key -> index of the plate due next
+            for printer_id in message.get("printer_ids") or []:
+                printer = self.store.get(printer_id)
+                if printer is None:
+                    continue
+                plates = self._plates_for(printer)
+                if not plates:
+                    continue
+                key = plates[0]["key"]
+                start = turn.get(key, 0)
+                problem = ""
+                for step in range(len(plates)):
+                    job = plates[(start + step) % len(plates)]
+                    why = self._loaded_problem(printer, job)
+                    if why:
+                        problem = problem or why
+                        continue
+                    self.picks[printer_id] = job["plate"]
+                    turn[key] = (start + step + 1) % len(plates)
+                    given.append("Plate %s \u2192 %s" % (job["plate"], printer["name"]))
+                    break
+                else:
+                    skipped.append("%s (%s)" % (printer["name"], problem))
+        text = ", ".join(given) if given else "No plate was given out."
+        if skipped:
+            text += ". Skipped: " + "; ".join(skipped) + "."
+        self.post({"command": "spread_result", "ok": not skipped, "text": text})
         self._save_jobs()
         self.post_state()
 
@@ -626,10 +726,11 @@ class FarmApp:
             self._saved_names = {e["md5"]: e.get("item", "") for e in self.library() if e.get("md5")}
             if self.jobs:
                 self._touch_slice_dir()
-            job_for = {}
+            job_for, plate_choices = {}, {}
             for printer in self.store.printers:
                 match = self._job_for(printer)
                 job_for[printer["id"]] = match["id"] if match else None
+                plate_choices[printer["id"]] = [job["plate"] for job in self._plates_for(printer)]
             return {
                 "command": "state",
                 # Access codes and API keys never go to the panel's page: it only learns where one comes from
@@ -640,6 +741,9 @@ class FarmApp:
                              for p in self.store.printers],
                 "jobs": [self._job_view(job) for job in self.jobs],
                 "job_for": job_for,
+                # The plate numbers each card can pick from, and the cards that picked their own.
+                "plate_choices": plate_choices,
+                "picks": dict(self.picks),
                 # A slice for a printer outside the farm is not announced either.
                 "slicing": self.slicing and (not (self.current or {}).get("model") or self._farm_model(self.current["model"])),
                 "status": dict(self.status),
@@ -1098,15 +1202,18 @@ class FarmApp:
                     names[job["id"]] = job_filename("_".join(parts))
                 self._cancel[printer_id] = threading.Event()
                 self._set_send(printer_id, True, "Preparing...", percent=0)
-                work.append((dict(printer), {"path": job["path"], "name": names[job["id"]],
+                # An upload only onto a printer that could not print the plate as loaded says so in its
+                # result, so "Uploaded" is not read as "ready to print" (2026-12-01: CC2-2 lacked the gray roll).
+                unfit = "" if start else self._loaded_problem(printer, job)
+                work.append((dict(printer), {"path": job["path"], "name": names[job["id"]], "unfit": unfit,
                                              "item": self._job_base_name(job),
                                              "slots": [f.get("slot") for f in job["meta"].get("filaments") or []]}))
         for printer, snapshot in work:
             self._spawn(self._send_worker, printer, snapshot, start, options)
 
-    def _set_send(self, printer_id, active, text, percent=None, ok=None, started=False, file=""):
+    def _set_send(self, printer_id, active, text, percent=None, ok=None, started=False, file="", warn=False):
         entry = {"active": active, "text": text, "percent": percent, "ok": ok, "started": started, "file": file,
-                 "at": time.monotonic()}
+                 "warn": warn, "at": time.monotonic()}
         if not active or percent in (None, 0, 100):       # not every upload percent
             printer = self.store.get(printer_id) or {}
             debug("send", '%s: "%s"%s%s' % (printer.get("name", printer_id), text,
@@ -1144,7 +1251,9 @@ class FarmApp:
             # Messages name the part, not the long file name; the file name stays on hover.
             label = snapshot.get("item") or remote
             if not start:
-                self._set_send(printer_id, False, "Uploaded %s" % label, ok=True, file=remote)
+                unfit = snapshot.get("unfit")
+                self._set_send(printer_id, False, "Uploaded %s%s" % (label, ", not started: %s" % unfit if unfit else ""),
+                               ok=True, file=remote, warn=bool(unfit))
                 self._notify("info", "Farm Send: uploaded %s to %s" % (label, name))
                 return
             if cancel.is_set():
@@ -1495,6 +1604,7 @@ class FarmApp:
             gone = [job for job in self.jobs if job.get("key") == key and job["ready"]]
             self.jobs = [job for job in self.jobs if job not in gone]
             self.chosen.pop(key, None)
+            self._drop_picks(key)
         for job in gone:
             self._remove_file(job["path"])
         self._save_jobs()
