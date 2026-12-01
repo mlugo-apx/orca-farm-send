@@ -245,6 +245,17 @@
     });
     return out;
   }
+  // A roll or toolhead the plate prints from holds the right material in a clearly different color:
+  // "roll 3 holds <orange>, the plate was sliced as <gray>", or "". Same threshold as the plugin's check.
+  function colorProblem(printer, job) {
+    var tools = (state.status[printer.id] || {}).tools || [], word = slotWord(printer.model).toLowerCase(), out = "";
+    (job.filaments || []).forEach(function (f) {
+      var tool = tools.filter(function (x) { return x.slot === f.slot; })[0];
+      if (out || !tool || !tool.loaded) return;
+      if (colorGap(tool.color, f.color) > 90) out = word + " " + f.slot + " holds " + swatch(tool.color) + ", the plate was sliced as " + swatch(f.color);
+    });
+    return out;
+  }
   // ---- refresh and clock times --------------------------------------------------------------
   var refreshing = {};   // printer id -> true from a Refresh click until that printer answers
   function refresh(ids) {
@@ -345,14 +356,18 @@
       if (g.job.stale) warnings.push(esc(g.job.display_name) + ": the plate changed after this slice. Re-slice if the change matters.");
       if (g.job.post_process) warnings.push(esc(g.job.display_name) + ": post-processing scripts are not applied to this file.");
     });
-    var wrongMaterial = 0;
+    var wrongMaterial = 0, wrongColor = 0, colorLines = [];
     if (start) groups.forEach(function (g) {
       if (!(g.job.filaments || []).length) warnings.push(esc(g.job.display_name) + ": the G-code lists no filament, so the material can't be checked.");
       g.printers.forEach(function (p) {
         if (!((state.status[p.id] || {}).tools || []).length) warnings.push(esc(p.name) + ": can't see what is loaded, so the material is not checked.");
         if (!g.job.nozzle || !p.nozzle) warnings.push(esc(p.name) + ": the nozzle size of " + (g.job.nozzle ? "the printer" : "the plate") + " is unknown, so it is not checked.");
         var problem = materialProblem(p, g.job);
-        if (!problem) return;
+        if (!problem) {
+          var off = colorProblem(p, g.job);
+          if (off) { wrongColor++; colorLines.push(esc(p.name) + ": " + off); }
+          return;
+        }
         wrongMaterial++;
         warnings.push(esc(p.name) + ": " + problem + ". It will not start there; slice for the loaded filament, or use Upload only.");
       });
@@ -389,6 +404,9 @@
                 (anyU1 ? "<div class='check'><input type='checkbox' id='opt-flow'><label for='opt-flow'>Flow calibration (Snapmaker)</label></div>" : "") +
                 "<div class='check'><input type='checkbox' id='opt-lapse'><label for='opt-lapse'>Time-lapse</label></div>";
     }
+    // Right material, clearly different color: the print starts only once the loaded color is confirmed.
+    if (wrongColor) options += "<div class='small warn' style='margin-top:10px'>" + colorLines.join("<br>") + "</div>" +
+      "<div class='check'><input type='checkbox' id='opt-anycolor'><label for='opt-anycolor'>Print in the loaded color" + (wrongColor > 1 ? "s" : "") + " anyway</label></div>";
     showDialog(
       "<h4>" + (start ? "Start printing?" : "Upload?") + "</h4>" +
       "<p style='margin:0'>" + (start ? "Each print starts immediately." : "Files are uploaded, not printed.") +
@@ -402,7 +420,8 @@
     function go(startIt) {
       var options = { bed_leveling: $("opt-level") ? $("opt-level").checked : true,
                       flow_calibrate: $("opt-flow") ? $("opt-flow").checked : false,
-                      timelapse: $("opt-lapse") ? $("opt-lapse").checked : false };
+                      timelapse: $("opt-lapse") ? $("opt-lapse").checked : false,
+                      any_color: !!($("opt-anycolor") && $("opt-anycolor").checked) };
       send("send", { printer_ids: printers.map(function (p) { return p.id; }), start: startIt, options: options });
       // The send is on its way: unselect those printers so the next slice does not find them still picked.
       printers.forEach(function (p) { delete selected[p.id]; });
@@ -411,6 +430,11 @@
     }
     if ($("dlg-ok")) $("dlg-ok").onclick = function () { go(start); };
     if ($("dlg-upload")) $("dlg-upload").onclick = function () { go(false); };
+    if ($("opt-anycolor") && $("dlg-ok")) {
+      $("dlg-ok").disabled = true;
+      $("dlg-ok").title = "Confirm the loaded color first";
+      $("opt-anycolor").onchange = function () { $("dlg-ok").disabled = !this.checked; $("dlg-ok").title = ""; };
+    }
   }
 
   function codeHint(from, none) {
@@ -885,15 +909,18 @@
     var colorSeen = "";
     function colorCheck() {
       if (!single) return true;
-      var tool = $("l-tool") && $("l-tool").value ? parseInt($("l-tool").value, 10) : sliced, wanted = e.filaments[0].color, lines = [], first = null;
+      var wanted = e.filaments[0].color, lines = [], first = null;
       picked().forEach(function (pid) {
         var p = printers.filter(function (q) { return q.id === pid; })[0];
-        if (!p || p.kind !== "moonraker") return;
+        if (!p || (p.kind !== "moonraker" && p.kind !== "elegoo_cc2")) return;
+        // A Snapmaker prints from the toolhead picked, a Centauri Carbon 2 from the roll picked.
+        var choice = p.kind === "moonraker" ? $("l-tool") : $("l-roll");
+        var tool = choice && choice.value ? parseInt(choice.value, 10) : sliced;
         var held = ((state.status[pid] || {}).tools || []).filter(function (t) { return t.slot === tool; })[0];
         if (!held || !held.loaded) return;
         if (first === null) first = held.color;
         var off = (tool === sliced && colorGap(held.color, wanted) > 90) || colorGap(held.color, first) > 90;
-        if (off) lines.push(esc(p.name) + ": toolhead " + tool + " holds " + swatch(held.color) +
+        if (off) lines.push(esc(p.name) + ": " + slotWord(p.model).toLowerCase() + " " + tool + " holds " + swatch(held.color) +
           (tool === sliced ? ", the plate was sliced as " + swatch(wanted) : ", the first printer holds " + swatch(first)));
       });
       var key = lines.join("|");

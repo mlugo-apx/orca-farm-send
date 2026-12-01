@@ -1238,6 +1238,18 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"], [{"t": 1, "canvas_id": 0, "tray_id": 2}])
         self.assertIn("from roll 3", result["text"])
 
+    def test_cc2_refuses_a_kept_plate_in_another_color_until_confirmed(self):
+        # 2026-12-01: CC2 roll colors are compared too, with the same confirm as a Snapmaker.
+        self.assertTrue(self._slice_and_save(gcode=CC2_GCODE)["ok"])
+        (entry,) = self.app.library()
+        self.cc2.rolls[1] = ("#F88D36", "PETG")                               # orange where the plate wants white
+        self._status(self.p_cc2)
+        (result,) = self._send(entry["id"], [self.p_cc2])
+        self.assertIn("roll 2 holds a different color", result["text"])
+        self.assertEqual(self.cc2.started, [])
+        (result,) = self._send(entry["id"], [self.p_cc2], options={"any_color": True})
+        self.assertTrue(result["ok"], result)
+
     def test_save_needs_a_name_a_count_and_a_fresh_slice(self):
         self.assertFalse(self._slice_and_save(item="  ")["ok"])
         self.assertFalse(self._slice_and_save(parts=0)["ok"])
@@ -2921,6 +2933,27 @@ class AppTests(unittest.TestCase):
             if key == "command":
                 continue
             self.assertTrue(key in taken or re.search(r"message\.%s\b" % key, page), "the panel drops the state's %r" % key)
+
+    def test_a_sliced_plate_starts_in_another_color_only_when_confirmed(self):
+        # 2026-12-01: a sliced plate started whatever color was loaded; only the dialog mentioned it.
+        # Now, as for library sends, both printer types refuse until the loaded color is confirmed.
+        self.slice()                                                          # prints from toolhead 2, white
+        self.u1.snapmaker = True
+        self.u1.tools["filament_color_rgba"][1] = "F88D36FF"                  # orange PETG loaded there
+        self._fresh_status(self.p_u1)
+        (sent,) = self.send([self.p_u1], True)
+        self.assertIn("Not started: toolhead 2 holds a different color", sent["text"])
+        self.assertEqual(self.u1.started, [])
+        self.app.handle({"command": "send", "printer_ids": [self.p_u1["id"]], "start": True, "options": {"any_color": True}})
+        self.assertTrue(wait_for(lambda: not self.app.sends[self.p_u1["id"]]["active"]))
+        self.assertTrue(self.app.sends[self.p_u1["id"]]["started"], self.app.sends[self.p_u1["id"]])
+        # A Centauri Carbon 2 the same, in its own words.
+        self.slice(CC2_GCODE)
+        self.cc2.rolls[1] = ("#F88D36", "PETG")
+        self._fresh_status(self.p_cc2)
+        (sent,) = self.send([self.p_cc2], True)
+        self.assertIn("Not started: roll 2 holds a different color", sent["text"])
+        self.assertEqual(self.cc2.started, [])
 
     def _saved_picks(self):
         with open(os.path.join(self.app.slice_dir, "jobs.json")) as handle:

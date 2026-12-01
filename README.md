@@ -44,6 +44,7 @@ The U1s get the U1 plate and the CC2s get the CC2 plate, in one action.
 
 After **Slice all** of a project with several plates, each card of that type shows plate buttons (1, 2, ...): the card sends the plate picked there, and the plate ticked in the Plates list until you pick one. To send plate 1 to one printer and plate 2 to another, pick them on the two cards, select both and click **Upload and print on all**. Or select the printers and click **Spread plates**: plate 1 goes to the first, plate 2 to the next, and so on. A printer whose loaded material or color does not suit a plate gets the next plate that suits it, or is skipped and named beside the button.
 A card warns when the roll or toolhead its plate prints from is empty or holds another material or color. An upload only onto such a printer says "not started" and why.
+Upload and print refuses a printer holding another material there. One holding the right material in a clearly different color starts only after you tick **Print in the loaded color anyway** in the dialog (Snapmaker U1 and Centauri Carbon 2; a CC2's roll colors are the ones set on its screen).
 
 The plugin keeps its own copy of each slice, because OrcaSlicer overwrites its temp G-code on the next slice.
 A slice for a printer model that has no printer in Farm Send is ignored: nothing is shown and nothing is kept. Add the printer first, then slice.
@@ -78,7 +79,7 @@ Two complete prints through a remapped toolhead have run on real U1s (a pool dra
 
 In the library send dialog, **Parts to print per printer** defaults to the full plate. Enter less and the printer is told to skip the other parts as it starts; the panel reports the start only after the printer confirms, and cancels the print if it does not. So one full plate in the library covers any quantity.
 This works when the plate's parts are labelled one by one in the G-code and that number equals the parts count you entered. The kept parts are the first ones in the plate's own order. The time and grams shown are still those of the full plate.
-On a Centauri Carbon 2 with a Canvas unit, the start tells the printer which roll each filament number prints from: filament 1 from roll 1, and so on. Left unsaid, the printer reuses the rolls of its previous print. The card lists the rolls as the printer reports them; their colors are the ones entered on the printer and are not compared with the sliced color. For a one-filament plate, **Print from roll** in the send dialog picks another roll; the start is refused when the printer reports a different material there.
+On a Centauri Carbon 2 with a Canvas unit, the start tells the printer which roll each filament number prints from: filament 1 from roll 1, and so on. Left unsaid, the printer reuses the rolls of its previous print. The card lists the rolls as the printer reports them; their colors are the ones entered on the printer, and printing as sliced in a clearly different color needs the same confirm as on a Snapmaker. For a one-filament plate, **Print from roll** in the send dialog picks another roll; the start is refused when the printer reports a different material there.
 
 A Centauri Carbon 2 prints whole plates only, so keep a small plate for it if you want small quantities there.
 

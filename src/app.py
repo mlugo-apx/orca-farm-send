@@ -1191,6 +1191,17 @@ class FarmApp:
                             problem = problem.replace("toolhead", "roll")
                         self._set_send(printer_id, False, "Not started: %s. Slice for the loaded filament, or use Upload only." % problem, ok=False)
                         continue
+                    # Right material, clearly different color: a farm print in the wrong color is a wasted print,
+                    # so it starts only when the user confirmed the loaded color in the dialog (2026-12-01, both
+                    # printer types; the library send checks the same way).
+                    if not options.get("any_color"):
+                        for filament in job["meta"].get("filaments") or []:
+                            problem = problem or toolhead_color_problem(tools, filament.get("slot"), filament.get("color"))
+                        if problem:
+                            if printer.get("kind") == KIND_CC2:
+                                problem = problem.replace("toolhead", "roll")
+                            self._set_send(printer_id, False, "Not started: %s. Load that color, or confirm the loaded color." % problem, ok=False)
+                            continue
                 if job["id"] not in names:
                     # One file name per plate, fixed now so every printer of that type gets the same one.
                     meta = job["meta"]
@@ -1684,14 +1695,17 @@ class FarmApp:
                     else:
                         for filament in used:   # printing as sliced: every toolhead it uses must be usable
                             problem = problem or toolhead_problem(tools, filament.get("slot"), filament.get("type"), filament.get("preset"))
-                        # A CC2's roll colors are picked from a fixed list on the printer, so they are not compared.
-                        if not problem and not mine.get("any_color") and printer.get("kind") == KIND_MOONRAKER:
+                        # A CC2's roll colors are the ones set on the printer; they are compared too (2026-12-01,
+                        # the user's choice), with the same confirm in the dialog when they are set differently.
+                        if not problem and not mine.get("any_color"):
                             # As sliced means the sliced color. A swapped spool is caught here unless the
                             # user confirmed the loaded color in the dialog.
                             for filament in used:
                                 problem = problem or toolhead_color_problem(tools, filament.get("slot"), filament.get("color"))
                             if problem:
                                 problem += ". Pick the toolhead with the right color, or confirm the loaded color"
+                                if printer.get("kind") == KIND_CC2:
+                                    problem = problem.replace("toolhead", "roll")
                     if problem and not problem.startswith("Not started"):
                         problem = "Not started: %s." % problem
                 if problem:

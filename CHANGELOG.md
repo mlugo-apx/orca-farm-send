@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.6
+
+- **A wrong color stops Upload and print until you confirm it.** When a printer holds the right material in a clearly different color than the plate was sliced with, Upload and print of a sliced plate no longer starts it: the dialog lists the printers and their loaded color, and Start print waits for **Print in the loaded color anyway**. Snapmaker U1s and Centauri Carbon 2s alike.
+- Library sends now compare a Centauri Carbon 2's roll colors too (before, only a Snapmaker's toolheads), with the same confirm. A CC2's roll colors are the ones set on the printer's screen: keep them matching what is loaded, or the check asks for a confirm that is not needed.
+
 ## 0.5.5
 
 - **Each printer card picks its own plate.** When several plates are sliced for one printer type, every card shows plate buttons (1, 2, ...), and its Upload and Upload and print send that plate. Upload to all and Upload and print on all send each selected printer the plate on its card, so plate 1 to CC2-1 and plate 2 to CC2-2 is one send. Ticking a plate in the Plates list sets every card of that type back to it. A card keeps its plate number when that plate is sliced again, and follows OrcaSlicer's renumbering when a plate is deleted.
