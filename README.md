@@ -11,7 +11,7 @@ A docked panel for small print farms: slice a plate once per printer type, then 
 
 Each printer card shows its state, and while printing its progress, time left and expected finish time. **Details** on a card adds temperatures, when it was last checked, and what is loaded: the rolls of a Centauri Carbon 2's Canvas unit or the four toolheads of a U1, as small tags with color and material. Status updates on its own every few seconds; the circular arrow in the header asks every printer now, and the one on a card asks that printer. The version is shown next to the panel title.
 
-While the panel is open, OrcaSlicer shows a notification when a print finishes, is cancelled, pauses, or a printer stops with an error. The same note stays on the printer card until the printer moves on. Nothing is reported while OrcaSlicer is closed, and the notification appears inside OrcaSlicer, not as a system notification.
+While the panel is open, OrcaSlicer shows a notification when a print finishes, is cancelled, pauses, resumes, or a printer stops with an error. A pause or error names the reason when the printer gives one (a runout and which toolhead, a tangle, the CC2's front cover off; see [docs/printer-error-codes.md](docs/printer-error-codes.md)). The same note stays on the printer card until the printer moves on; a resume is told in OrcaSlicer only, since OrcaSlicer cannot take the red pause notice back. Nothing is reported while OrcaSlicer is closed, and the notification appears inside OrcaSlicer, not as a system notification.
 
 ## Status: early release
 
@@ -262,7 +262,7 @@ The first in-app checks ran in an OrcaSlicer instance on a hidden virtual displa
 These pass the automated tests, which use stand-in printers, but have not been seen working on a real printer or in real use:
 
 - **Automatic daily G-code clean-up**, and G-code clean-up deleting real files (only probe files have been deleted on a real CC2; U1 file delete is proven).
-- **Paused and error notices.**
+- **Paused and error notices.** The U1 runout reason was read from a real U1-2 runout (2026-12-02, exception 523/1/0); tangles, camera checks and every CC2 code come from the firmware and ElegooSlicer tables, not from a real pause.
 - **Clean-up guards**: a busy CC2 refusing video clean-up, and a U1 keeping the recording of the print that is running.
 - **Multi-color CC2 jobs** (several rolls in one print) and **Windows / macOS**.
 - **Everything about the first Centauri Carbon** (0.4.0, experimental): never run on a real one.

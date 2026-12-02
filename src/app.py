@@ -2193,11 +2193,14 @@ class FarmApp:
             if status.get("state") in WATCHED_STATES:
                 name = (self.store.get(printer_id) or printer).get("name") or "Printer"
                 event = status_event(self._watched.get(printer_id), status, name)
+                # A resume is told in Orca only: on the card it would sit for the rest of the print, and the
+                # pause note it answers is cleared below.
+                resumed = (self._watched.get(printer_id) or {}).get("state") == "paused" and status["state"] == "printing"
                 ended = run_result(self._watched.get(printer_id), status)
                 ended_file = (self._watched.get(printer_id) or {}).get("filename") or ""
                 self._watched[printer_id] = status
                 note = self.notices.get(printer_id)
-                if event:
+                if event and not resumed:
                     notes_changed = True
                     self.notices[printer_id] = {"level": event[0], "text": event[1], "at": status["checked_at"],
                                                 "file": os.path.basename(ended_file or status.get("filename") or ""),

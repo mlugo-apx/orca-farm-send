@@ -1708,6 +1708,66 @@ def _loads(payload):
         return {}
 
 
+# What a Centauri Carbon 2's exception codes (machine_status.exception_status) mean, in Elegoo's own words.
+# Source: the exception table in ElegooSlicer's LAN printer page (resources/plugins/elegoolink/web/
+# lan_service_web/index.html), read 2026-12-02; docs/printer-error-codes.md keeps the full list and where it came from.
+CC2_EXCEPTIONS = {
+    101: "failed to heat the bed", 102: "bed temperature sensor disconnected", 103: "failed to heat the nozzle",
+    104: "nozzle temperature sensor disconnected", 105: "nozzle temperature sensor shorted",
+    106: "bed temperature sensor shorted", 107: "toolhead overheating protection", 108: "bed overheating protection",
+    109: "filament ran out", 205: "chamber temperature sensor disconnected", 206: "chamber temperature sensor shorted",
+    304: "Z-axis homing failed", 401: "accelerometer chip error", 605: "pressure sensor data error",
+    701: "mainboard fan error", 702: "heatbreak fan error", 703: "model fan error", 704: "leveling failed",
+    705: "auxiliary fan error", 706: "case fan error", 707: "toolhead front cover detached",
+    801: "mainboard-extruder communication error", 802: "leveling sensor communication error",
+    803: "critical system error", 901: "chamber temperature too high", 902: "chamber overheating protection",
+    903: "mainboard driver overheating protection", 904: "USB drive is full", 905: "USB drive read error",
+    906: "update failed", 1101: "exhaust vent failed to open", 1102: "exhaust vent failed to close",
+    1103: "X-axis motor error", 1104: "Y-axis motor error", 1105: "Z-axis motor error", 1106: "extruder motor error",
+    1210: "CANVAS communication error", 1211: "filament ran out (CANVAS)", 1220: "extruder error",
+    1231: "filament cut failed", 1232: "cutter handle not released", 1241: "filament loading error",
+    1242: "failed to unload filament at the toolhead", 1243: "filament extrusion failed at the toolhead",
+    1244: "filament extrusion failed at the toolhead", 1251: "filament extrusion failed at the toolhead",
+    1252: "failed to unload filament at the toolhead", 1261: "toolhead front cover detached",
+    1262: "cutter handle not released", 1263: "filament extrusion failed at the toolhead",
+    1264: "filament extrusion failed at the toolhead", 1265: "filament extrusion failed at the toolhead",
+    1266: "filament detection error at the toolhead: clear the toolhead and PTFE tube",
+    1267: "no filament at the toolhead: it may be broken inside the PTFE tube", 1300: "print file unavailable",
+}
+
+
+def cc2_reason(codes):
+    """The CC2's exception codes as words: "filament ran out (CANVAS)"; an unknown code stays "code N"."""
+    texts = []
+    for code in codes or []:
+        text = CC2_EXCEPTIONS.get(code) if isinstance(code, int) else None
+        text = "%s (code %s)" % (text, code) if text else "code %s" % code
+        if text not in texts:
+            texts.append(text)
+    return "; ".join(texts)
+
+
+def moonraker_reason(exception):
+    """Why a Snapmaker U1 paused, from print_stats.exception {id, index, code, message, level}, or "".
+    Read in Snapmaker's U1 Klipper source (github.com/Snapmaker/u1-klipper, 2026-11-04): id 523 is a
+    toolhead and index which one, from 0 (runout code 0, tangle 38); 525 the feeder; 532 the camera's defect
+    checks. The printer empties it when the print resumes, so a reason seen is the current pause's."""
+    if not isinstance(exception, dict) or not exception.get("message"):
+        return ""
+    ident, index, code = exception.get("id"), exception.get("index"), exception.get("code")
+    toolhead = index + 1 if isinstance(index, int) and not isinstance(index, bool) else None
+    if ident == 523 and toolhead and code == 0:
+        return "toolhead %d ran out of filament" % toolhead
+    if ident == 523 and toolhead and code == 38:
+        return "filament tangled on toolhead %d" % toolhead
+    camera = {1: "camera saw a dirty bed", 2: "camera saw spaghetti", 3: "camera saw residue on the bed",
+              4: "camera saw a dirty nozzle"}
+    if ident == 532 and code in camera:
+        return camera[code]
+    message = str(exception["message"]).splitlines()[0].strip()
+    return "%s (error %s-%s-%s)" % (message, ident, index, code)
+
+
 def normalize_cc2_status(info):
     machine = info.get("machine_status") or {}
     job = info.get("print_status") or {}
@@ -1736,8 +1796,9 @@ def normalize_cc2_status(info):
     # An idle printer keeps showing 100% after a print that ran to the end, and 0 before any print.
     progress = machine.get("progress")
     out["last_result"] = "complete" if state == "idle" and isinstance(progress, (int, float)) and progress >= 100 else ""
+    out["reason"] = cc2_reason(out["errors"])
     if out["errors"] and state == "idle":
-        out["state_text"] = "Idle (warning %s)" % ", ".join(str(e) for e in out["errors"])
+        out["state_text"] = "Idle (warning: %s)" % out["reason"]
     return out
 
 
@@ -1767,10 +1828,14 @@ def status_event(before, now, name):
         return None
     was, state = before.get("state"), now.get("state")
     job = part_name(before.get("filename") or now.get("filename")) or "its print"
+    reason = now.get("reason") or ""
     if state == "error" and was != "error":
-        return "error", "%s stopped with an error: %s" % (name, now.get("state_text") or "Error")
+        return "error", "%s stopped with an error: %s" % (name, reason or now.get("state_text") or "Error")
     if state == "paused" and was == "printing":
-        return "error", "%s paused %s" % (name, job)
+        return "error", "%s paused %s%s" % (name, job, ": " + reason if reason else "")
+    if state == "printing" and was == "paused":
+        # Orca cannot take back the pause notice (the plugin API only posts), so say that it is over.
+        return "info", "%s resumed %s" % (name, job)
     if state == "idle" and was in ("printing", "paused"):
         result = now.get("last_result") or ""
         progress = before.get("progress")
@@ -1783,7 +1848,7 @@ def status_event(before, now, name):
     if state in ("printing", "paused"):
         fresh = [code for code in now.get("errors") or [] if code not in (before.get("errors") or [])]
         if fresh:
-            return "error", "%s reports a problem while printing (code %s)" % (name, ", ".join(str(code) for code in fresh))
+            return "error", "%s reports a problem while printing: %s" % (name, cc2_reason(fresh))
     return None
 
 
@@ -2581,7 +2646,8 @@ def normalize_moonraker_status(status, klippy_info=None, estimated_time=None):
         text = "Error: %s" % str(stats["message"]).splitlines()[0]
     out = {"state": state, "state_text": text, "filename": stats.get("filename") or "", "progress": None,
            "remaining_s": None, "nozzle": None, "bed": _temp(status.get("heater_bed")), "errors": [],
-           "last_result": result}
+           "last_result": result,
+           "reason": moonraker_reason(stats.get("exception")) if state in ("paused", "error") else ""}
     if isinstance(stats.get("filament_used"), (int, float)):
         out["extruded_mm"] = float(stats["filament_used"])      # 0 while a print is still heating
     # Report the hottest tool: on a tool changer the parked tools sit near ambient.

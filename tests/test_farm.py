@@ -2247,6 +2247,7 @@ class AppTests(unittest.TestCase):
         self.assertIn("notice", self.app.status[self.p_u1["id"]])
         self.u1.state = "printing"                              # resumed: the pause note goes away
         self.assertNotIn("notice", self._read(self.p_u1))
+        self.assertEqual(self.notes[-1], ("info", "Farm Send: U1 #1 resumed busy"))   # and Orca hears it is over
         self.u1.state = "complete"
         status = self._read(self.p_u1)
         self.assertEqual(self.notes[-1], ("info", "Farm Send: U1 #1 finished busy"))
@@ -2259,7 +2260,54 @@ class AppTests(unittest.TestCase):
         self._read(self.p_u1)
         self.assertEqual(self.notes[-1][0], "error")
         self.assertIn("stopped with an error", self.notes[-1][1])
-        self.assertEqual(len(self.notes), 3)
+        self.assertEqual(len(self.notes), 4)
+
+    def test_a_pause_says_why_when_the_printer_tells(self):
+        self.u1.state = "printing"
+        self._read(self.p_u1)
+        self.u1.state = "paused"     # as U1-2 reported its runout on 2026-12-02 (toolheads counted from 0)
+        self.u1.exception = {"id": 523, "index": 2, "code": 38, "message": "detect filament tangled!", "level": 2}
+        status = self._read(self.p_u1)
+        self.assertEqual(status["reason"], "filament tangled on toolhead 3")
+        self.assertEqual(self.notes[-1], ("error", "Farm Send: U1 #1 paused busy: filament tangled on toolhead 3"))
+        self.assertIn("filament tangled on toolhead 3", status["notice"]["text"])
+        self.u1.state, self.u1.exception = "printing", {}       # the printer empties it on resume
+        status = self._read(self.p_u1)
+        self.assertEqual(status["reason"], "")
+        self.assertNotIn("notice", status)
+        self.assertEqual(self.notes[-1], ("info", "Farm Send: U1 #1 resumed busy"))
+        self.u1.state = "paused"                                # paused by hand: no reason, none made up
+        self._read(self.p_u1)
+        self.assertEqual(self.notes[-1], ("error", "Farm Send: U1 #1 paused busy"))
+
+    def test_a_cc2_pause_names_its_code(self):
+        self.cc2.status_code = 2
+        self._read(self.p_cc2)
+        self.cc2.paused, self.cc2.exceptions = True, [707]
+        status = self._read(self.p_cc2)
+        self.assertEqual(status["state"], "paused")
+        self.assertEqual(status["reason"], "toolhead front cover detached (code 707)")
+        self.assertIn("paused busy: toolhead front cover detached (code 707)", self.notes[-1][1])
+        self.cc2.paused, self.cc2.exceptions = False, []
+        self._read(self.p_cc2)
+        self.assertIn("resumed", self.notes[-1][1])
+        self.cc2.status_code, self.cc2.exceptions = 1, [1211, 99999]   # an idle warning, one code unknown
+        self.assertEqual(self._read(self.p_cc2)["state_text"], "Idle (warning: filament ran out (CANVAS) (code 1211); code 99999)")
+
+    def test_pause_reasons_from_the_firmware_tables(self):
+        reason = core.moonraker_reason
+        self.assertEqual(reason({"id": 523, "index": 1, "code": 0, "message": "e1_filament runout", "level": 2}),
+                         "toolhead 2 ran out of filament")
+        self.assertEqual(reason({"id": 532, "index": 0, "code": 2, "message": "detected noodle", "level": 2}), "camera saw spaghetti")
+        self.assertEqual(reason({"id": 525, "index": 0, "code": 3, "message": "preload fail: x\nmore", "level": 2}),
+                         "preload fail: x (error 525-0-3)")
+        self.assertEqual(reason({}), "")
+        self.assertEqual(reason(None), "")
+        self.assertEqual(reason({"id": 523, "index": 0, "code": 0, "message": "", "level": 2}), "")
+        self.assertEqual(core.cc2_reason([109, 109]), "filament ran out (code 109)")
+        self.assertEqual(core.cc2_reason([]), "")
+        idle_u1 = core.normalize_moonraker_status({"print_stats": {"state": "standby", "exception": {"id": 523, "index": 0, "code": 0, "message": "m"}}})
+        self.assertEqual(idle_u1["reason"], "")                 # only a paused or stopped printer has a reason
 
     def test_notice_survives_a_network_blip_and_reports_cancel(self):
         self.u1.state = "printing"
@@ -2294,7 +2342,8 @@ class AppTests(unittest.TestCase):
         self.assertIsNone(core.status_event(printing, {"state": "busy"}, "P"))
         self.assertIsNone(core.status_event({"state": "error"}, {"state": "error", "state_text": "Error"}, "P"))
         self.assertEqual(core.status_event(printing, dict(printing, errors=[205]), "P"),
-                         ("error", "P reports a problem while printing (code 205)"))
+                         ("error", "P reports a problem while printing: chamber temperature sensor disconnected (code 205)"))
+        self.assertEqual(core.status_event(dict(printing, state="paused"), printing, "P"), ("info", "P resumed a"))
         self.assertIsNone(core.status_event(dict(printing, errors=[205]), dict(printing, errors=[205]), "P"))
 
     def test_debug_log_records_a_real_send_without_the_customers_name(self):

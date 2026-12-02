@@ -26,6 +26,7 @@ class FakeMoonraker:
         self.nozzle = 0.4               # extruder nozzle_diameter in the printer's config
         self.drop_start_reply = False   # start the print, then lose the answer (connection closed)
         self.extruded = None            # print_stats filament_used to report (mm); None = not reported
+        self.exception = {}             # print_stats exception: why a Snapmaker paused, {} when it did not say
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -111,7 +112,7 @@ class FakeMoonraker:
                     printing = outer.state == "printing"
                     self._json(200, {"result": {"status": {
                         "print_stats": dict({"state": outer.state, "filename": (outer.started[-1] if outer.started else "busy.gcode") if printing else "", "print_duration": 600},
-                                            **({"filament_used": outer.extruded} if outer.extruded is not None else {})),
+                                            **({"filament_used": outer.extruded} if outer.extruded is not None else {}), exception=outer.exception),
                         "virtual_sdcard": {"progress": 0.25 if printing else 0},
                         "heater_bed": {"temperature": 60.0, "target": 60.0},
                         "extruder": {"temperature": 25.0, "target": 0.0},
@@ -218,6 +219,8 @@ class FakeCC2:
         self.put_connections, self.busy_puts = set(), 0   # connections used for uploads; 429s still to give
         self.file_times, self.stuck, self.list_calls, self.delete_calls = {}, set(), 0, 0
         self.progress = None   # override the reported progress, e.g. 100 on an idle printer after a print
+        self.exceptions = []   # machine_status exception_status codes to report
+        self.paused = False    # report a running job as paused (status 2, print_status state "paused")
         self.partial = {}
         self.need_mesh_force = False
         self.register_error = "ok"
@@ -413,9 +416,9 @@ class FakeCC2:
             # As on the real printer: a job's uuid while it runs becomes its history task_id once it ends.
             if not printing and self.job_uuid and not any(t.get("task_id") == self.job_uuid for t in self.history):
                 self.history.append({"task_id": self.job_uuid, "task_name": self.job_file, "task_status": 1})
-            result = {"error_code": 0, "machine_status": {"status": self.status_code, "progress": self.progress if self.progress is not None else (40 if printing else 0), "exception_status": []},
+            result = {"error_code": 0, "machine_status": {"status": self.status_code, "progress": self.progress if self.progress is not None else (40 if printing else 0), "exception_status": list(self.exceptions)},
                       "print_status": {"uuid": self.job_uuid if printing else "",
-                                       "filename": (self.started[-1].split("/")[-1] if self.started else "busy.gcode") if printing else "", "remaining_time_sec": 1200, "state": "printing" if printing else ""},
+                                       "filename": (self.started[-1].split("/")[-1] if self.started else "busy.gcode") if printing else "", "remaining_time_sec": 1200, "state": ("paused" if self.paused else "printing") if printing else ""},
                       "extruder": {"temperature": 250, "target": 250}, "heater_bed": {"temperature": 70, "target": 70}}
         elif method == 1036:
             result = {"error_code": 0, "history_task_list": list(self.history)}

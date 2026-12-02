@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.7
+
+- **A pause says why.** When a printer pauses, the OrcaSlicer notice and the printer card now give the reason the printer reports: "U1-2 paused clip_deckrail: toolhead 2 ran out of filament", "filament tangled on toolhead 3", "camera saw spaghetti", or on a Centauri Carbon 2 "filament ran out (CANVAS) (code 1211)" and "toolhead front cover detached (code 707)". A pause made by hand gives no reason. The CC2's codes come from ElegooSlicer's own table, the Snapmaker U1's from Snapmaker's published U1 firmware; both are listed in `docs/printer-error-codes.md`. A code not in the table shows as its number.
+- **A resume is told too.** OrcaSlicer gives plugins no way to take a notice back, so the red pause notice stayed up after the printer was printing again. Now a short "resumed" notice follows it (it fades on its own), and the card's pause note clears as before.
+- A CC2 idle with a warning reads "Idle (warning: filament ran out (code 109))" instead of a bare number, and a new code while printing is named the same way.
+
 ## 0.5.6
 
 - **A wrong color stops Upload and print until you confirm it.** When a printer holds the right material in a clearly different color than the plate was sliced with, Upload and print of a sliced plate no longer starts it: the dialog lists the printers and their loaded color, and Start print waits for **Print in the loaded color anyway**. Snapmaker U1s and Centauri Carbon 2s alike.

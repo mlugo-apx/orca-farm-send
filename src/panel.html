@@ -1197,6 +1197,9 @@
     if (status.notice) lines += "<div class='small noteline " + (status.notice.level === "error" ? "err" : "ok") + "'" +
                                 " title='" + esc(status.notice.text + (status.notice.file ? "\n" + status.notice.file : "")) + "'><span class='clip'>" + esc(status.notice.text) +
                                 "</span><span class='when'>&nbsp;\u00b7 " + clock(new Date(status.notice.at * 1000), false) + "</span></div>";
+    // Why the printer paused or stopped, as it reports it; the pause note says it already when the reason came with the pause.
+    if ((status.state === "paused" || status.state === "error") && status.reason &&
+        !(status.notice && status.notice.text.indexOf(status.reason) >= 0)) lines += "<div class='small err'>Why: " + esc(status.reason) + "</div>";
     if (status.state === "offline" && status.detail) lines += "<div class='small muted'>" + esc(status.detail) + "</div>";
     var stored = state.storage[p.id];
     if (stored && stored.many) lines += "<div class='small warn'>" + stored.count + " stored files. Uploads to this printer can start failing: clean up below.</div>";
