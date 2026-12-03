@@ -12,7 +12,7 @@ import uuid
 
 from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, MaintenanceLog, MAINTENANCE_FILE, maint_entry, maint_hours_s, maint_count,
-                  maint_task_state, clean_tasks, can_start, job_filename, make_client, model_key, model_matches,
+                  maint_task_state, clean_tasks, maint_catalog, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_event, strip_model_suffix, validate_printer, part_name)
 # BUNDLE-STRIP-END
 
@@ -2019,7 +2019,7 @@ class FarmApp:
         def update(entry):
             if entry is None:
                 # A printer seen for the first time takes the task list its model already has.
-                entry = maint_entry(kind)
+                entry = maint_entry(kind, model=printer.get("model") or "")
                 if shared is not None:
                     entry["tasks"] = clean_tasks(shared, [], None, trust_ids=True)
             if seconds is not None:
@@ -2056,7 +2056,7 @@ class FarmApp:
     def _maint_view(self, printer, entry=None):
         """What the panel shows for one printer. Hours are print hours."""
         kind = printer.get("kind")
-        entry = entry or self.maint.get(printer["id"]) or maint_entry(kind)
+        entry = entry or self.maint.get(printer["id"]) or maint_entry(kind, model=printer.get("model") or "")
         hours = maint_hours_s(entry)
         tasks = []
         for task in entry.get("tasks") or []:
@@ -2068,6 +2068,7 @@ class FarmApp:
                 "base_h": float(entry.get("base_s") or 0) / 3600.0, "base_set": bool(entry.get("base_set")),
                 "base_at": entry.get("base_at"), "counted_h": float(entry.get("counted_s") or 0) / 3600.0,
                 "read_at": entry.get("read_at"), "error": self._maint_error.get(printer["id"], ""),
+                "catalog": maint_catalog(kind, printer.get("model") or ""),
                 "own_runs": kind not in (KIND_CC2, KIND_MOONRAKER) or (kind == KIND_MOONRAKER and entry.get("mode") != "printer"),
                 "tasks": tasks, "due": sum(1 for t in tasks if t["due"]), "soon": sum(1 for t in tasks if t["soon"])}
 
@@ -2088,7 +2089,7 @@ class FarmApp:
             base_h = None
 
         def update(entry):
-            entry = entry or maint_entry(kind, now)
+            entry = entry or maint_entry(kind, now, printer.get("model") or "")
             before = maint_hours_s(entry)
             if mode == "counted" or (mode == "printer" and kind == KIND_MOONRAKER):
                 entry["mode"] = mode
@@ -2117,7 +2118,7 @@ class FarmApp:
                     continue
 
                 def share(entry, other=other):
-                    entry = entry or maint_entry(other.get("kind"), now)
+                    entry = entry or maint_entry(other.get("kind"), now, other.get("model") or "")
                     entry["tasks"] = clean_tasks(tasks, entry.get("tasks"), maint_hours_s(entry), now, trust_ids=True)
                     return entry
                 self.maint.change(other["id"], share)
@@ -2131,7 +2132,7 @@ class FarmApp:
         task_id, now = message.get("task_id"), time.time()
 
         def update(entry):
-            entry = entry or maint_entry(printer.get("kind"), now)
+            entry = entry or maint_entry(printer.get("kind"), now, printer.get("model") or "")
             hours = maint_hours_s(entry)
             for task in entry.get("tasks") or []:
                 if task.get("id") == task_id:

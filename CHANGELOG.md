@@ -3,6 +3,7 @@
 ## 0.5.9
 
 - **Switch a maintenance task off.** Each task has a tick box under Edit. A task switched off never falls due and gives no reminder; it stays in the list, greyed out, so it can be switched back on. Switched back on, it counts from that moment.
+- **Common tasks for each printer.** Edit > Add a task offers a list of common maintenance tasks for the printer's model, or a custom task. Snapmaker U1: the core components guide plus PEI deep clean, nozzle cold pull and extruder maintenance. Centauri Carbon 2: Elegoo's maintenance guide plus nozzle wiper and purge chute, extruder gear wear, nozzle clogs and bed level. The first Centauri Carbon now gets its own list from Elegoo's routine maintenance page (it had the CC2's), and other Klipper printers a general list instead of the U1's.
 - **One task list per printer model.** Editing the tasks of one Centauri Carbon 2 changes them on every Centauri Carbon 2, and likewise for the Snapmaker U1s. Print hours, where they come from, and when each task was last done stay each printer's own. A printer added later takes its model's list.
 
 ## 0.5.8

@@ -1545,18 +1545,41 @@
       "<div class='small' style='margin-top:12px;font-weight:600'>Tasks</div>" +
       "<div class='tiny muted'>Shared by every " + esc(p.model || "printer of this model") + "; hours and Done stay per printer. Due at whichever interval comes first; leave one empty to not use it. Untick a task to switch it off without losing it.</div>" +
       "<div id='m-tasks' class='mlist'>" + (m.tasks || []).map(maintEditRow).join("") + "</div>" +
-      "<button type='button' class='ghost' id='m-add' style='margin-top:4px'>+ Add task</button>" +
+      "<div class='row small' style='gap:6px;margin-top:6px'><select id='m-pick' style='flex:1;min-width:0' aria-label='Task to add'>" +
+        "<option value=''>Add a task\u2026</option>" +
+        (m.catalog || []).map(function (c, i) {
+          return "<option value='" + i + "' title='From the " + esc(c.source) + "'>" + esc(c.name) + (c.days ? " (every " + c.days + " d)" : "") + "</option>"; }).join("") +
+        "<option value='custom'>Custom task\u2026</option></select>" +
+        "<button type='button' class='quiet sm' id='m-add'>Add</button></div>" +
+      (m.catalog && m.catalog.length ? "<div class='tiny muted' style='margin-top:2px'>The list comes from the " + esc(m.catalog[0].source) + ".</div>" : "") +
       "<div class='dialog-actions'><button type='button' class='quiet' id='dlg-cancel'>Cancel</button><button type='button' id='dlg-ok'>Save</button></div>");
     function sync() { $("m-base-row").style.display = !$("m-printer") || $("m-counted").checked ? "block" : "none"; }
     if ($("m-printer")) { $("m-printer").onchange = sync; $("m-counted").onchange = sync; }
     sync();
     function wire() {
       Array.prototype.forEach.call($("m-tasks").querySelectorAll(".t-del"), function (b) {
-        b.onclick = function () { b.closest("[data-task]").remove(); };
+        b.onclick = function () { b.closest("[data-task]").remove(); if ($("m-pick")) refreshPick(); };
       });
     }
     wire();
-    $("m-add").onclick = function () { $("m-tasks").insertAdjacentHTML("beforeend", maintEditRow({})); wire(); $("m-tasks").lastChild.querySelector(".t-name").focus(); };
+    function refreshPick() {
+      // A common task already in the list is not offered again.
+      var have = Array.prototype.map.call($("m-tasks").querySelectorAll(".t-name"), function (i) { return i.value.trim().toLowerCase(); });
+      Array.prototype.forEach.call($("m-pick").options, function (o) {
+        var c = (m.catalog || [])[o.value];
+        o.hidden = !!(c && have.indexOf(c.name.toLowerCase()) >= 0);
+      });
+    }
+    refreshPick();
+    $("m-add").onclick = function () {
+      var v = $("m-pick").value, c = (m.catalog || [])[v], opt = $("m-pick").selectedOptions[0];
+      if (v === "" || (opt && opt.hidden)) { $("m-pick").value = ""; return; }
+      $("m-tasks").insertAdjacentHTML("beforeend", maintEditRow(c ? { name: c.name, interval_days: c.days } : {}));
+      wire();
+      if (!c) $("m-tasks").lastChild.querySelector(".t-name").focus();
+      $("m-pick").value = "";
+      refreshPick();
+    };
     $("dlg-cancel").onclick = function () { maintDialog(p); };
     $("dlg-ok").onclick = function () {
       var tasks = Array.prototype.map.call($("m-tasks").querySelectorAll("[data-task]"), function (row) {

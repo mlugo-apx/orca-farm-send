@@ -3492,6 +3492,20 @@ class MaintenanceTests(unittest.TestCase):
         wait_for(lambda: not self.app._maint_busy and self.app.maint.get(cc2c["id"]))
         self.assertEqual([t["name"] for t in self.app._maint_view(cc2c)["tasks"]], [t["name"] for t in mine["tasks"]])
 
+    def test_each_printer_family_has_its_own_catalog_and_starting_list(self):
+        fam = core.maint_family
+        self.assertEqual([fam(core.KIND_MOONRAKER, "Snapmaker U1"), fam(core.KIND_MOONRAKER, "Voron 2.4"), fam(core.KIND_CC2, "x"),
+                          fam(core.KIND_CC1, "x")], ["u1", "klipper", "cc2", "cc1"])
+        self.assertNotIn("Clean the pogo pins", [t["name"] for t in core.default_tasks(core.KIND_MOONRAKER, model="Voron 2.4")])
+        cc1 = core.default_tasks(core.KIND_CC1)
+        self.assertEqual(([t["id"] for t in cc1], {t["interval_days"] for t in cc1}), (["t1", "t2", "t3", "t4", "t5"], {90}))
+        u1 = [t["name"] for t in core.default_tasks(core.KIND_MOONRAKER, model="Snapmaker U1")]
+        extra = [c["name"] for c in core.maint_catalog(core.KIND_MOONRAKER, "Snapmaker U1") if c["name"] not in u1]
+        self.assertEqual((len(u1), len(extra)), (6, 3))                    # extras are offered, not switched on
+        view = self.read(self.p_cc2)
+        self.assertIn("Check the nozzle wiper and purge chute", [c["name"] for c in view["catalog"]])
+        self.assertEqual(view["catalog"][0]["source"], "Elegoo Centauri Carbon 2 wiki")
+
     def test_a_removed_printer_drops_its_maintenance(self):
         self.read(self.p_u1)
         self.assertIsNotNone(self.app.maint.get(self.p_u1["id"]))

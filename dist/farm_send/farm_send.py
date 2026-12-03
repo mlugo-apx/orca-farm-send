@@ -3727,44 +3727,86 @@ MAINTENANCE_FILE = "farm_send_maintenance.json"
 MAINT_SEEN_MAX = 400          # history ids remembered per printer; the CC2 keeps only its last 50
 MAINT_SOON = 0.1              # "due soon" in the last tenth of an interval
 
-# Defaults from the makers' own guides, read 2026-12-03. Snapmaker: wiki "U1 core components maintenance
-# guide" (its table gives each interval). Elegoo: wiki "Printer Maintenance Guide" for the Centauri Carbon 2
-# lists the tasks without intervals; its Centauri Carbon "Routine Maintenance" page says every 3 months.
-# Both give calendar intervals only, so print-hour intervals start empty for the user to set.
-DEFAULT_TASKS = {
-    KIND_MOONRAKER: [
-        ("Clean and grease the linear shafts", 30),
-        ("Clean the X carbon rod (no grease)", 30),
-        ("Check the belt tension", 30),
-        ("Grease the Z lead screws and nuts", 90),
-        ("Grease the steel pins and balls", 90),
-        ("Clean the pogo pins", 120),
-    ],
-    "elegoo": [
-        ("Clean the PEI plate", 90),
-        ("Clean and grease the X/Y shafts", 90),
-        ("Grease the Z shaft and lead screw", 90),
-        ("Clean the extruder gear box", 90),
-        ("Re-tension the X/Y belts", 90),
-        ("Grease the auto-feeding gears", 90),
-    ],
+# Maintenance catalogs, one per printer family we support, read 2026-12-03. Each row: (task, days or None,
+# on by default). Rows on by default are a new printer's starting list (their ids t1, t2, ... are fixed, so
+# printers of one model share ids); the rest are offered under Edit > Add task. Sources:
+# - Snapmaker U1: wiki "U1 core components maintenance guide" (its table gives each interval); "Clean PEI
+#   sheet" (deep clean every 5-10 prints), "Nozzle cold pull", "Extruder maintenance".
+# - Elegoo Centauri Carbon 2: wiki "Printer Maintenance Guide" (tasks, no intervals; the Centauri Carbon page
+#   says every 3 months); troubleshooting pages for the nozzle wiper/purge, clogged nozzle, extruder gear and
+#   manual bed leveling.
+# - Elegoo Centauri Carbon: wiki "Routine Maintenance" (every 3 months).
+# - Other Klipper printers: a general list, not from any maker.
+# No maker gives print-hour intervals, so those start empty for the user to set.
+MAINT_CATALOG = {
+    "u1": {"source": "Snapmaker U1 wiki", "tasks": [
+        ("Clean and grease the linear shafts", 30, True),
+        ("Clean the X carbon rod (no grease)", 30, True),
+        ("Check the belt tension", 30, True),
+        ("Grease the Z lead screws and nuts", 90, True),
+        ("Grease the steel pins and balls", 90, True),
+        ("Clean the pogo pins", 120, True),
+        ("Deep clean the PEI sheet with dish soap (Snapmaker: every 5-10 prints)", None, False),
+        ("Nozzle cold pull", None, False),
+        ("Extruder maintenance: clean the gears", None, False)]},
+    "cc2": {"source": "Elegoo Centauri Carbon 2 wiki", "tasks": [
+        ("Clean the PEI plate", 90, True),
+        ("Clean and grease the X/Y shafts", 90, True),
+        ("Grease the Z shaft and lead screw", 90, True),
+        ("Clean the extruder gear box", 90, True),
+        ("Re-tension the X/Y belts", 90, True),
+        ("Grease the auto-feeding gears", 90, True),
+        ("Check the nozzle wiper and purge chute", None, False),
+        ("Check the extruder gear for wear", None, False),
+        ("Check the nozzle for clogs", None, False),
+        ("Check the bed level", None, False)]},
+    "cc1": {"source": "Elegoo Centauri Carbon wiki", "tasks": [
+        ("Clean and grease the X shafts", 90, True),
+        ("Clean and grease the Y shafts", 90, True),
+        ("Clean and grease the Z shafts", 90, True),
+        ("Clean and grease the Z lead screws", 90, True),
+        ("Clean the Z linear bearing holes", 90, True)]},
+    "klipper": {"source": "general list, not from the printer's maker", "tasks": [
+        ("Clean and lubricate the rods or rails", 90, True),
+        ("Check the belt tension", 30, True),
+        ("Clean the nozzle and check for clogs", None, True),
+        ("Clean the build plate with dish soap", None, False),
+        ("Check frame and toolhead screws", 90, False),
+        ("Dust the fans", 90, False)]},
 }
 
 
-def default_tasks(kind, now=None):
+def maint_family(kind, model=""):
+    """Which maintenance catalog a printer uses."""
+    if kind == KIND_CC2:
+        return "cc2"
+    if kind == KIND_CC1:
+        return "cc1"
+    if kind == KIND_MOONRAKER and (not model or "u1" in str(model).lower()):
+        return "u1"
+    return "klipper"
+
+
+def maint_catalog(kind, model=""):
+    """The common tasks offered for this printer: [{name, days, source}]."""
+    family = MAINT_CATALOG[maint_family(kind, model)]
+    return [{"name": name, "days": days, "source": family["source"]} for name, days, _ in family["tasks"]]
+
+
+def default_tasks(kind, now=None, model=""):
     now = time.time() if now is None else now
-    rows = DEFAULT_TASKS[KIND_MOONRAKER if kind == KIND_MOONRAKER else "elegoo"]
+    rows = [(name, days) for name, days, on in MAINT_CATALOG[maint_family(kind, model)]["tasks"] if on]
     return [{"id": "t%d" % index, "name": name, "interval_h": None, "interval_days": days, "done_s": None,
-             "done_at": now, "notified": None} for index, (name, days) in enumerate(rows, 1)]
+             "done_at": now, "notified": None, "off": False} for index, (name, days) in enumerate(rows, 1)]
 
 
-def maint_entry(kind, now=None):
-    """A printer's maintenance record before anything is known. A Snapmaker reports its own print time;
-    anything else is counted by Farm Send from a starting figure (0 until the user enters one)."""
+def maint_entry(kind, now=None, model=""):
+    """A printer's maintenance record before anything is known. A Moonraker printer (Snapmaker U1) reports its
+    own print time; anything else is counted by Farm Send from a starting figure (0 until the user enters one)."""
     now = time.time() if now is None else now
     return {"mode": "printer" if kind == KIND_MOONRAKER else "counted", "base_s": 0.0, "base_at": now,
             "base_set": False, "counted_s": 0.0, "seen": [], "printer_s": None, "read_at": None,
-            "tasks": default_tasks(kind, now)}
+            "tasks": default_tasks(kind, now, model)}
 
 
 def maint_hours_s(entry):
@@ -6107,7 +6149,7 @@ class FarmApp:
         def update(entry):
             if entry is None:
                 # A printer seen for the first time takes the task list its model already has.
-                entry = maint_entry(kind)
+                entry = maint_entry(kind, model=printer.get("model") or "")
                 if shared is not None:
                     entry["tasks"] = clean_tasks(shared, [], None, trust_ids=True)
             if seconds is not None:
@@ -6144,7 +6186,7 @@ class FarmApp:
     def _maint_view(self, printer, entry=None):
         """What the panel shows for one printer. Hours are print hours."""
         kind = printer.get("kind")
-        entry = entry or self.maint.get(printer["id"]) or maint_entry(kind)
+        entry = entry or self.maint.get(printer["id"]) or maint_entry(kind, model=printer.get("model") or "")
         hours = maint_hours_s(entry)
         tasks = []
         for task in entry.get("tasks") or []:
@@ -6156,6 +6198,7 @@ class FarmApp:
                 "base_h": float(entry.get("base_s") or 0) / 3600.0, "base_set": bool(entry.get("base_set")),
                 "base_at": entry.get("base_at"), "counted_h": float(entry.get("counted_s") or 0) / 3600.0,
                 "read_at": entry.get("read_at"), "error": self._maint_error.get(printer["id"], ""),
+                "catalog": maint_catalog(kind, printer.get("model") or ""),
                 "own_runs": kind not in (KIND_CC2, KIND_MOONRAKER) or (kind == KIND_MOONRAKER and entry.get("mode") != "printer"),
                 "tasks": tasks, "due": sum(1 for t in tasks if t["due"]), "soon": sum(1 for t in tasks if t["soon"])}
 
@@ -6176,7 +6219,7 @@ class FarmApp:
             base_h = None
 
         def update(entry):
-            entry = entry or maint_entry(kind, now)
+            entry = entry or maint_entry(kind, now, printer.get("model") or "")
             before = maint_hours_s(entry)
             if mode == "counted" or (mode == "printer" and kind == KIND_MOONRAKER):
                 entry["mode"] = mode
@@ -6205,7 +6248,7 @@ class FarmApp:
                     continue
 
                 def share(entry, other=other):
-                    entry = entry or maint_entry(other.get("kind"), now)
+                    entry = entry or maint_entry(other.get("kind"), now, other.get("model") or "")
                     entry["tasks"] = clean_tasks(tasks, entry.get("tasks"), maint_hours_s(entry), now, trust_ids=True)
                     return entry
                 self.maint.change(other["id"], share)
@@ -6219,7 +6262,7 @@ class FarmApp:
         task_id, now = message.get("task_id"), time.time()
 
         def update(entry):
-            entry = entry or maint_entry(printer.get("kind"), now)
+            entry = entry or maint_entry(printer.get("kind"), now, printer.get("model") or "")
             hours = maint_hours_s(entry)
             for task in entry.get("tasks") or []:
                 if task.get("id") == task_id:
@@ -8092,18 +8135,41 @@ PANEL_HTML = r"""<style>
       "<div class='small' style='margin-top:12px;font-weight:600'>Tasks</div>" +
       "<div class='tiny muted'>Shared by every " + esc(p.model || "printer of this model") + "; hours and Done stay per printer. Due at whichever interval comes first; leave one empty to not use it. Untick a task to switch it off without losing it.</div>" +
       "<div id='m-tasks' class='mlist'>" + (m.tasks || []).map(maintEditRow).join("") + "</div>" +
-      "<button type='button' class='ghost' id='m-add' style='margin-top:4px'>+ Add task</button>" +
+      "<div class='row small' style='gap:6px;margin-top:6px'><select id='m-pick' style='flex:1;min-width:0' aria-label='Task to add'>" +
+        "<option value=''>Add a task\u2026</option>" +
+        (m.catalog || []).map(function (c, i) {
+          return "<option value='" + i + "' title='From the " + esc(c.source) + "'>" + esc(c.name) + (c.days ? " (every " + c.days + " d)" : "") + "</option>"; }).join("") +
+        "<option value='custom'>Custom task\u2026</option></select>" +
+        "<button type='button' class='quiet sm' id='m-add'>Add</button></div>" +
+      (m.catalog && m.catalog.length ? "<div class='tiny muted' style='margin-top:2px'>The list comes from the " + esc(m.catalog[0].source) + ".</div>" : "") +
       "<div class='dialog-actions'><button type='button' class='quiet' id='dlg-cancel'>Cancel</button><button type='button' id='dlg-ok'>Save</button></div>");
     function sync() { $("m-base-row").style.display = !$("m-printer") || $("m-counted").checked ? "block" : "none"; }
     if ($("m-printer")) { $("m-printer").onchange = sync; $("m-counted").onchange = sync; }
     sync();
     function wire() {
       Array.prototype.forEach.call($("m-tasks").querySelectorAll(".t-del"), function (b) {
-        b.onclick = function () { b.closest("[data-task]").remove(); };
+        b.onclick = function () { b.closest("[data-task]").remove(); if ($("m-pick")) refreshPick(); };
       });
     }
     wire();
-    $("m-add").onclick = function () { $("m-tasks").insertAdjacentHTML("beforeend", maintEditRow({})); wire(); $("m-tasks").lastChild.querySelector(".t-name").focus(); };
+    function refreshPick() {
+      // A common task already in the list is not offered again.
+      var have = Array.prototype.map.call($("m-tasks").querySelectorAll(".t-name"), function (i) { return i.value.trim().toLowerCase(); });
+      Array.prototype.forEach.call($("m-pick").options, function (o) {
+        var c = (m.catalog || [])[o.value];
+        o.hidden = !!(c && have.indexOf(c.name.toLowerCase()) >= 0);
+      });
+    }
+    refreshPick();
+    $("m-add").onclick = function () {
+      var v = $("m-pick").value, c = (m.catalog || [])[v], opt = $("m-pick").selectedOptions[0];
+      if (v === "" || (opt && opt.hidden)) { $("m-pick").value = ""; return; }
+      $("m-tasks").insertAdjacentHTML("beforeend", maintEditRow(c ? { name: c.name, interval_days: c.days } : {}));
+      wire();
+      if (!c) $("m-tasks").lastChild.querySelector(".t-name").focus();
+      $("m-pick").value = "";
+      refreshPick();
+    };
     $("dlg-cancel").onclick = function () { maintDialog(p); };
     $("dlg-ok").onclick = function () {
       var tasks = Array.prototype.map.call($("m-tasks").querySelectorAll("[data-task]"), function (row) {
