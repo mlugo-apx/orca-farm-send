@@ -3776,7 +3776,10 @@ def maint_count(entry, tasks):
 
 
 def maint_task_state(task, hours_s, now=None):
-    """{due, soon, left_h, left_days, text} for one task: due when either of its intervals has passed."""
+    """{due, soon, left_h, left_days, text} for one task: due when either of its intervals has passed.
+    A task switched off is never due."""
+    if task.get("off"):
+        return {"due": False, "soon": False, "left_h": None, "left_days": None, "text": "off"}
     now = time.time() if now is None else now
     left_h = left_days = None
     due = soon = False
@@ -3807,9 +3810,11 @@ def _maint_num(value):
     return str(int(round(value))) if value >= 10 else ("%.1f" % value).rstrip("0").rstrip(".")
 
 
-def clean_tasks(tasks, old_tasks, hours_s, now=None):
+def clean_tasks(tasks, old_tasks, hours_s, now=None, trust_ids=False):
     """Tasks as the panel sent them, checked. A new task counts from now; a kept task keeps when it was
-    last done. Names are cut at 120 characters; intervals must be positive numbers or empty."""
+    last done. Names are cut at 120 characters; intervals must be positive numbers or empty.
+    trust_ids: the tasks were already checked for another printer of the same model; keep their ids, so the
+    same task has the same id on every printer of that model (each printer keeps its own done time)."""
     now = time.time() if now is None else now
     before = {t.get("id"): t for t in old_tasks or []}
     out, used = [], set()
@@ -3827,14 +3832,17 @@ def clean_tasks(tasks, old_tasks, hours_s, now=None):
                 return None
             return value if 0 < value <= top else None
         old = before.get(task.get("id"))
-        key = task.get("id") if old else None
+        key = task.get("id") if old or (trust_ids and re.match(r"^t[0-9a-f]{1,8}$", str(task.get("id") or ""))) else None
         if not key or key in used:
             key = "t" + uuid.uuid4().hex[:8]
         used.add(key)
+        off = bool(task.get("off"))
+        # A new task, or one switched back on, counts from now: the time it was off is not held against it.
+        fresh = not old or (old.get("off") and not off)
         out.append({"id": key, "name": name, "interval_h": interval("interval_h", 100000),
                     "interval_days": interval("interval_days", 3650),
-                    "done_s": old.get("done_s") if old else hours_s, "done_at": old.get("done_at") if old else now,
-                    "notified": old.get("notified") if old else None})
+                    "done_s": hours_s if fresh else old.get("done_s"), "done_at": now if fresh else old.get("done_at"),
+                    "notified": None if fresh else old.get("notified"), "off": off})
     return out[:30]
 
 

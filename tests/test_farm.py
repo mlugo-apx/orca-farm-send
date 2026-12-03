@@ -3408,7 +3408,7 @@ class MaintenanceTests(unittest.TestCase):
                                 {"name": "   "}, "junk"], old, 99.0, now=50.0)
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0], {"id": "t1", "name": "Grease rods", "interval_h": 200.0, "interval_days": 90.0,
-                                  "done_s": 5.0, "done_at": 7.0, "notified": 7.0})
+                                  "done_s": 5.0, "done_at": 7.0, "notified": 7.0, "off": False})
         self.assertNotEqual(out[1]["id"], "forged")                       # an id the file does not know is not trusted
         self.assertEqual((out[1]["interval_h"], out[1]["interval_days"], out[1]["done_s"], out[1]["done_at"]), (None, None, 99.0, 50.0))
 
@@ -3455,6 +3455,42 @@ class MaintenanceTests(unittest.TestCase):
         view = self.read(self.p_cc2)
         self.assertEqual(view["due"], 6)
         self.assertEqual(len(self.notes), 6)
+
+    def test_a_task_switched_off_is_never_due_and_counts_afresh_when_back_on(self):
+        now = 1_800_000_000.0
+        self.assertEqual(core.maint_task_state({"interval_days": 1, "done_at": now - 9e6, "off": True}, 0, now)["text"], "off")
+        old = [{"id": "t1", "name": "PEI", "interval_h": None, "interval_days": 90, "done_s": 5.0, "done_at": 7.0, "notified": 7.0, "off": True}]
+        (back,) = core.clean_tasks([{"id": "t1", "name": "PEI", "interval_days": 90, "off": False}], old, 99.0, now=50.0)
+        self.assertEqual((back["off"], back["done_s"], back["done_at"], back["notified"]), (False, 99.0, 50.0, None))
+        view = self.read(self.p_u1)
+        tasks = [dict(t, interval_h=5, off=(i == 0)) for i, t in enumerate(view["tasks"])]
+        self.save(self.p_u1, mode="printer", tasks=tasks)
+        self.u1.print_seconds += 6 * 3600
+        view = self.read(self.p_u1)
+        self.assertEqual((view["tasks"][0]["off"], view["tasks"][0]["text"], view["due"]), (True, "off", 5))
+        self.assertNotIn(tasks[0]["name"], " ".join(text for _, text in self.notes))
+
+    def test_tasks_are_shared_by_printers_of_one_model_but_done_stays_per_printer(self):
+        cc2b = self.app.store.upsert({"name": "CC2-2", "kind": core.KIND_CC2, "address": "127.0.0.1:9", "model": "Centauri Carbon 2",
+                                      "access_code": "x"})
+        self.read(self.p_cc2)
+        self.read(self.p_u1)
+        self.app.maint.change(cc2b["id"], lambda e: dict(core.maint_entry(core.KIND_CC2), tasks=[
+            dict(t, done_at=111.0, done_s=0.0) for t in core.default_tasks(core.KIND_CC2)]))
+        view = self.app._maint_view(self.p_cc2)
+        tasks = [dict(t, off=(t["name"] == "Clean the PEI plate")) for t in view["tasks"]] + [{"name": "Check the nozzle wipe", "interval_days": 14}]
+        self.save(self.p_cc2, mode="counted", tasks=tasks)
+        mine, other = self.app._maint_view(self.p_cc2), self.app._maint_view(cc2b)
+        self.assertEqual([(t["id"], t["name"], t["off"]) for t in mine["tasks"]], [(t["id"], t["name"], t["off"]) for t in other["tasks"]])
+        self.assertEqual(len(other["tasks"]), 7)
+        self.assertEqual(other["tasks"][1]["done_at"], 111.0)              # its own done time is kept
+        self.assertNotEqual(mine["tasks"][1]["done_at"], 111.0)
+        self.assertNotIn("Check the nozzle wipe", [t["name"] for t in self.app._maint_view(self.p_u1)["tasks"]])
+        cc2c = self.app.store.upsert({"name": "CC2-3", "kind": core.KIND_CC2, "address": "127.0.0.1:9", "model": "Centauri Carbon 2",
+                                      "access_code": "x"})
+        self.app.check_maintenance(force=True, only=cc2c["id"])           # a new printer takes its model's list
+        wait_for(lambda: not self.app._maint_busy and self.app.maint.get(cc2c["id"]))
+        self.assertEqual([t["name"] for t in self.app._maint_view(cc2c)["tasks"]], [t["name"] for t in mine["tasks"]])
 
     def test_a_removed_printer_drops_its_maintenance(self):
         self.read(self.p_u1)

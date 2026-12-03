@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.9
+
+- **Switch a maintenance task off.** Each task has a tick box under Edit. A task switched off never falls due and gives no reminder; it stays in the list, greyed out, so it can be switched back on. Switched back on, it counts from that moment.
+- **One task list per printer model.** Editing the tasks of one Centauri Carbon 2 changes them on every Centauri Carbon 2, and likewise for the Snapmaker U1s. Print hours, where they come from, and when each task was last done stay each printer's own. A printer added later takes its model's list.
+
 ## 0.5.8
 
 - **Maintenance.** The panel now has two tabs: **Printers** (plates and printer cards) and **Maintenance** (a Tasks box and the Stored box). The Maintenance tab shows a red count when tasks are due. The Tasks box shows each printer's print hours and the next task due. **Open** a printer to set where its hours come from and to edit its tasks. Each task is due after a number of print hours, a number of days, or whichever comes first; **Done** starts its count again. When a task falls due, OrcaSlicer shows a reminder that stays until it is closed, once per task until it is marked done.

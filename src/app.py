@@ -2011,9 +2011,17 @@ class FarmApp:
             debug("error", "maintenance read of %s: %s" % (printer.get("name", ""), debug_trace()))
             error = "Could not read the print hours"
         due_now = []
+        siblings = [self.maint.get(other["id"]) for other in self.store.printers
+                    if other["id"] != printer_id and model_key(other.get("model")) == model_key(printer.get("model"))]
+        shared = next(([{k: t.get(k) for k in ("id", "name", "interval_h", "interval_days", "off")} for t in e.get("tasks") or []]
+                       for e in siblings if e), None)
 
         def update(entry):
-            entry = entry or maint_entry(kind)
+            if entry is None:
+                # A printer seen for the first time takes the task list its model already has.
+                entry = maint_entry(kind)
+                if shared is not None:
+                    entry["tasks"] = clean_tasks(shared, [], None, trust_ids=True)
             if seconds is not None:
                 entry["printer_s"] = seconds
             if history is not None:
@@ -2053,7 +2061,7 @@ class FarmApp:
         tasks = []
         for task in entry.get("tasks") or []:
             state = maint_task_state(task, hours)
-            tasks.append(dict({k: task.get(k) for k in ("id", "name", "interval_h", "interval_days", "done_at")},
+            tasks.append(dict({k: task.get(k) for k in ("id", "name", "interval_h", "interval_days", "done_at", "off")},
                               due=state["due"], soon=state["soon"], text=state["text"]))
         return {"mode": entry.get("mode"), "can_printer": kind == KIND_MOONRAKER,
                 "hours": None if hours is None else hours / 3600.0,
@@ -2097,8 +2105,22 @@ class FarmApp:
             if isinstance(message.get("tasks"), list):
                 entry["tasks"] = clean_tasks(message["tasks"], entry.get("tasks"), after, now)
             return entry
-        if self.maint.change(printer["id"], update) is None:
+        saved = self.maint.change(printer["id"], update)
+        if saved is None:
             self._notify("error", "Farm Send: could not save the maintenance settings for %s" % printer.get("name", ""))
+        elif isinstance(message.get("tasks"), list):
+            # One task list per printer model: every other printer of this model gets the same tasks. Hours,
+            # the hour source and when each task was last done stay each printer's own.
+            tasks = [{k: t.get(k) for k in ("id", "name", "interval_h", "interval_days", "off")} for t in saved.get("tasks") or []]
+            for other in self.store.printers:
+                if other["id"] == printer["id"] or model_key(other.get("model")) != model_key(printer.get("model")):
+                    continue
+
+                def share(entry, other=other):
+                    entry = entry or maint_entry(other.get("kind"), now)
+                    entry["tasks"] = clean_tasks(tasks, entry.get("tasks"), maint_hours_s(entry), now, trust_ids=True)
+                    return entry
+                self.maint.change(other["id"], share)
         self.post_state()
         self.check_maintenance(force=True, only=printer["id"])
 
