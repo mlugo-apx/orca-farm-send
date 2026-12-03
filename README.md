@@ -188,7 +188,7 @@ If you install both the Plugin Hub copy and a local file copy, only one can be a
 
 ## Maintenance
 
-The **Maintenance** box lists each printer's print hours and the next task due. **Open** a printer to edit it:
+The **Maintenance** tab (next to **Printers**, with a red count when something is due) holds the **Tasks** box and the **Stored** box. Tasks lists each printer's print hours and the next task due. **Open** a printer to edit it:
 
 - **Print hours.** A Snapmaker U1 reports its lifetime print time itself (Moonraker's job totals). A Centauri Carbon 2 keeps its total only on the Device Info screen, which is not reachable over the network: enter that figure once (hours and minutes), and Farm Send adds every print in the printer's history that ends after it, whoever started it. The CC2 keeps only its last 50 prints, so a gap of more than about 50 prints with no OrcaSlicer open loses some; correct it by entering the screen's figure again. Any other printer adds the prints Farm Send saw end. Hours are read every 10 minutes while the panel is open.
 - **Tasks.** Each task is due after its print hours, its days, or whichever comes first. **Done** starts the count again from now. A due task shows a reminder in OrcaSlicer that stays until closed, once per task until it is marked done. Defaults come from the makers' guides (calendar intervals); print-hour intervals are yours to set.

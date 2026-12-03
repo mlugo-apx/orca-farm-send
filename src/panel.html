@@ -105,6 +105,12 @@
   .noteline { display: flex; gap: 0; min-width: 0; }
   .noteline > .when { flex: none; white-space: nowrap; }
   details.old > summary { cursor: pointer; color: var(--orca-muted); font-size: 12px; }
+  /* The panel's two tabs, full width under the title. */
+  .seg.tabs { display: flex; margin-top: 8px; }
+  .seg.tabs button { flex: 1; font-size: 13px; min-height: 26px; }
+  .seg.tabs .count { display: inline-block; margin-left: 5px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600;
+                     color: #fff; background: #d0392b; }
+  .seg.tabs .count.soon { background: #c77700; }
   /* Maintenance dialog: a plain list, one task per row, divided by thin lines. */
   .mlist { margin-top: 10px; border-top: 1px solid var(--fs-line); }
   .mrow { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--fs-line); }
@@ -128,12 +134,17 @@
   </div>
 </div>
 
+<div class="seg tabs" role="tablist" id="tabs"></div>
 <div class="box small warn" id="problems" style="display:none"></div>
+<div id="tab-printers" role="tabpanel">
 <div class="box" id="job"></div>
 <div id="multi" class="box" style="display:none"></div>
 <div id="printers"></div>
+</div>
+<div id="tab-upkeep" role="tabpanel" style="display:none">
+<div class="box" id="maint" style="display:none"></div>
 <div class="box" id="storage" style="display:none;margin-top:14px"></div>
-<div class="box" id="maint" style="display:none;margin-top:14px"></div>
+</div>
 <p id="empty" class="muted" style="display:none">No printers yet. Use Import to pull them from your printer presets, or Add.</p>
 
 <div class="row spread small muted" style="margin-top:14px"><button type="button" id="debug-on" class="warnbtn" style="display:none" title="The debug log is recording. Click for Settings."></button><span></span>
@@ -1441,7 +1452,7 @@
     if (h == null) return "–";
     var whole = Math.floor(h), mins = Math.round((h - whole) * 60);
     if (mins === 60) { whole += 1; mins = 0; }
-    return whole + " h" + (full || whole < 1000 ? " " + mins + " min" : "");      // the table leaves minutes out from 1000 h
+    return whole + " h" + (full ? " " + mins + " min" : "");      // the table shows whole hours; the dialog adds minutes
   }
   function maintNext(m) {
     var tasks = (m && m.tasks) || [];
@@ -1460,7 +1471,7 @@
              "<td class='file " + next.cls + "' title='" + esc(next.text) + "'>" + esc(next.text) + "</td>" +
              "<td class='num'><button type='button' class='ghost' data-maint='" + esc(p.id) + "'>Open</button></td></tr>";
     }).join("");
-    $("maint").innerHTML = "<div class='row spread'><span class='card-title'>Maintenance</span></div>" +
+    $("maint").innerHTML = "<div class='row spread'><span class='card-title'>Tasks</span></div>" +
       "<table class='store-table small'><thead><tr><th>Printer</th><th class='num' title='Print hours'>Hours</th><th>Next</th><th></th></tr></thead><tbody>" + body + "</tbody></table>" +
       (state.printers.some(function (p) { var m = state.maintenance[p.id]; return m && m.mode === "counted" && !m.base_set; })
         ? "<p class='tiny muted' style='margin:6px 0 0'>* counted from when Farm Send started. Open the printer to enter the total its screen shows.</p>" : "");
@@ -1555,7 +1566,26 @@
     };
   }
 
-  function render() { renderJob(); renderMulti(); renderPrinters(); renderStorage(); renderMaint(); }
+  // ---- tabs: Printers (plates and cards) and Maintenance (tasks and stored files) --------------------------------------
+  var tab = "printers";
+  try { if (localStorage.getItem("farmSendTab") === "upkeep") tab = "upkeep"; } catch (e) {}
+  function renderTabs() {
+    var due = 0, soon = 0;
+    state.printers.forEach(function (p) { var m = state.maintenance[p.id]; if (m) { due += m.due || 0; soon += m.soon || 0; } });
+    var badge = due ? "<span class='count' title='" + due + " maintenance task" + (due === 1 ? "" : "s") + " due'>" + due + "</span>"
+              : soon ? "<span class='count soon' title='" + soon + " due soon'>" + soon + "</span>" : "";
+    $("tabs").style.display = state.printers.length ? "" : "none";
+    $("tabs").innerHTML = [["printers", "Printers"], ["upkeep", "Maintenance"]].map(function (t) {
+      return "<button type='button' role='tab' aria-selected='" + (tab === t[0]) + "' data-tab='" + t[0] + "'>" + t[1] + (t[0] === "upkeep" ? badge : "") + "</button>";
+    }).join("");
+    $("tab-printers").style.display = tab === "printers" ? "" : "none";
+    $("tab-upkeep").style.display = tab === "upkeep" ? "" : "none";
+    Array.prototype.forEach.call($("tabs").querySelectorAll("button[data-tab]"), function (b) {
+      b.onclick = function () { tab = b.dataset.tab; try { localStorage.setItem("farmSendTab", tab); } catch (e) {} renderTabs(); };
+    });
+  }
+
+  function render() { renderTabs(); renderJob(); renderMulti(); renderPrinters(); renderStorage(); renderMaint(); }
 
   function byId(id) { return state.printers.filter(function (p) { return p.id === id; })[0]; }
 
@@ -1768,7 +1798,7 @@
       if (message.ok) { hideDialog(); libNote = message.text ? { ok: true, text: message.text } : null; plateView = "library"; renderJob(); }
       else if ($("l-result")) { $("l-result").className = "small err"; $("l-result").textContent = message.text; }
     } else if (message.command === "maintenance") {
-      state.maintenance[message.id] = message.maintenance; renderMaint();
+      state.maintenance[message.id] = message.maintenance; renderMaint(); renderTabs();
     } else if (message.command === "storage") {
       if (counting > 0) counting -= 1;
       state.storage[message.id] = message.storage; renderStorage(); renderPrinters();
