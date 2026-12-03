@@ -3712,20 +3712,20 @@ MAINT_SOON = 0.1              # "due soon" in the last tenth of an interval
 # Both give calendar intervals only, so print-hour intervals start empty for the user to set.
 DEFAULT_TASKS = {
     KIND_MOONRAKER: [
-        ("Clean and grease the linear shafts (white lithium grease)", 30),
-        ("Clean the X carbon rod (no grease on carbon)", 30),
+        ("Clean and grease the linear shafts", 30),
+        ("Clean the X carbon rod (no grease)", 30),
         ("Check the belt tension", 30),
-        ("Clean and grease the Z lead screws and nuts", 90),
-        ("Clean and grease the steel pins and balls", 90),
-        ("Clean the pogo pins (alcohol, no scraping)", 120),
+        ("Grease the Z lead screws and nuts", 90),
+        ("Grease the steel pins and balls", 90),
+        ("Clean the pogo pins", 120),
     ],
     "elegoo": [
         ("Clean the PEI plate", 90),
-        ("Clean and grease the X/Y shafts (white lithium grease)", 90),
-        ("Clean and grease the Z shaft and lead screw", 90),
-        ("Clean filament debris from the extruder gear box", 90),
+        ("Clean and grease the X/Y shafts", 90),
+        ("Grease the Z shaft and lead screw", 90),
+        ("Clean the extruder gear box", 90),
         ("Re-tension the X/Y belts", 90),
-        ("Check and grease the auto-feeding module gears", 90),
+        ("Grease the auto-feeding gears", 90),
     ],
 }
 
