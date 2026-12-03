@@ -112,7 +112,9 @@ class FarmSend(orca.script.ScriptPluginCapabilityBase):
 
     def _notify(self, level, text):
         levels = orca.host.ui.NotificationLevel
-        kind = levels.ErrorNotificationLevel if level == "error" else levels.RegularNotificationLevel
+        # A warning (maintenance due) stays until it is closed, like an error; anything else fades.
+        kind = {"error": levels.ErrorNotificationLevel, "warning": levels.WarningNotificationLevel}.get(
+            level, levels.RegularNotificationLevel)
         try:
             orca.host.ui.push_notification(kind, text)
         except Exception:

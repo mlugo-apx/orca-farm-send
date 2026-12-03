@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.8
+
+- **Maintenance.** A new Maintenance box below Stored shows each printer's print hours and the next task due. **Open** a printer to set where its hours come from and to edit its tasks. Each task is due after a number of print hours, a number of days, or whichever comes first; **Done** starts its count again. When a task falls due, OrcaSlicer shows a reminder that stays until it is closed, once per task until it is marked done.
+- **Print hours.** A Snapmaker U1 reports its own lifetime print time, which is used as it is. A Centauri Carbon 2 does not report its total over the network (it is only on its Device Info screen), so you enter that figure once and Farm Send adds every print in the printer's history after it, including prints started at the screen or from another slicer. Any printer can also be counted from a starting figure instead.
+- Default tasks come from the makers' guides: Snapmaker's U1 core components maintenance guide (shafts, carbon rod and belts monthly, lead screws and steel pins quarterly, pogo pins every 4 to 6 months) and Elegoo's Centauri Carbon 2 maintenance guide (PEI plate, X/Y and Z shafts, lead screw, gear box, belts, auto-feeding module), at the 3 months Elegoo gives for the Centauri Carbon. Both give calendar intervals only, so print-hour intervals start empty for you to set.
+
 ## 0.5.7
 
 - **A pause says why.** When a printer pauses, the OrcaSlicer notice and the printer card now give the reason the printer reports: "U1-2 paused clip_deckrail: toolhead 2 ran out of filament", "filament tangled on toolhead 3", "camera saw spaghetti", or on a Centauri Carbon 2 "filament ran out (CANVAS) (code 1211)" and "toolhead front cover detached (code 707)". A pause made by hand gives no reason. The CC2's codes come from ElegooSlicer's own table, the Snapmaker U1's from Snapmaker's published U1 firmware; both are listed in `docs/printer-error-codes.md`. A code not in the table shows as its number.

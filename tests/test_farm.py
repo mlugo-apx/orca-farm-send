@@ -1865,7 +1865,7 @@ class AppTests(unittest.TestCase):
     def _settle(self):
         """Let background status reads and sends finish: they write shared files (learnt nozzle size,
         bed job ids) that would otherwise land in a folder being removed."""
-        wait_for(lambda: not self.app._status_busy and not any((s or {}).get("active") for s in self.app.sends.values()))
+        wait_for(lambda: not self.app._status_busy and not self.app._maint_busy and not any((s or {}).get("active") for s in self.app.sends.values()))
         time.sleep(0.3)
 
     def _fresh_status(self, printer):
@@ -3346,6 +3346,121 @@ class ComboTests(unittest.TestCase):
         path = write(self.folder.name, "old.json", json.dumps({"version": 1, "printers": [{"id": "a", "name": "x"}]}))
         store = core.PrinterStore(path)
         self.assertEqual((len(store.printers), store.combos), (1, {}))
+
+
+class MaintenanceTests(unittest.TestCase):
+    """0.5.8: print hours per printer and maintenance reminders by print hours or days."""
+
+    def setUp(self):
+        core._CC2_LAST_JOBS.clear()
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.u1, self.cc2 = FakeMoonraker(), FakeCC2()
+        for fake in (self.u1, self.cc2):
+            self.addCleanup(fake.close)
+        self.posts, self.notes = [], []
+        self.app = FarmApp(self.folder.name, self.posts.append, lambda level, text: self.notes.append((level, text)))
+        self.p_u1 = self.app.store.upsert({"name": "U1-1", "kind": core.KIND_MOONRAKER, "address": self.u1.address, "model": "Snapmaker U1"})
+        self.p_cc2 = self.app.store.upsert({"name": "CC2-1", "kind": core.KIND_CC2, "address": self.cc2.address, "model": "Centauri Carbon 2",
+                                            "access_code": "abc123", "mqtt_port": self.cc2.mqtt_port})
+        self.addCleanup(lambda: wait_for(lambda: not self.app._maint_busy))
+
+    def read(self, printer):
+        seen = lambda: len([p for p in self.posts if p.get("command") == "maintenance" and p.get("id") == printer["id"]])
+        before = seen()
+        self.app.check_maintenance(force=True, only=printer["id"])
+        self.assertTrue(wait_for(lambda: seen() > before and not self.app._maint_busy))
+        return self.app._maint_view(printer)
+
+    def save(self, printer, **fields):
+        self.app.handle(dict({"command": "maint_save", "printer_id": printer["id"]}, **fields))
+        wait_for(lambda: not self.app._maint_busy)
+        return self.app._maint_view(printer)
+
+    def test_task_state_by_hours_or_days(self):
+        now = 1_800_000_000.0
+        task = {"interval_h": 50, "interval_days": 30, "done_s": 100 * 3600.0, "done_at": now - 10 * 86400}
+        state = core.maint_task_state(task, 140 * 3600.0, now)
+        self.assertEqual((state["due"], state["soon"], state["text"]), (False, False, "due in 10 h / 20 d"))
+        self.assertTrue(core.maint_task_state(task, 146 * 3600.0, now)["soon"])            # last tenth of 50 h
+        state = core.maint_task_state(task, 160 * 3600.0, now)
+        self.assertEqual((state["due"], state["text"]), (True, "overdue by 10 h"))
+        state = core.maint_task_state(dict(task, interval_h=None), 160 * 3600.0, now + 25 * 86400)
+        self.assertEqual((state["due"], state["text"]), (True, "overdue by 5 d"))          # days alone also make it due
+        self.assertEqual(core.maint_task_state({"name": "x"}, None, now)["text"], "no interval set")
+
+    def test_history_prints_are_counted_once_and_only_after_the_starting_figure(self):
+        entry = {"base_s": 1744.8 * 3600, "base_at": 1000.0, "counted_s": 0.0, "seen": []}
+        rows = [{"task_id": "old", "begin_time": 100, "end_time": 900},          # in the screen's figure already
+                {"task_id": "across", "begin_time": 400, "end_time": 1600},      # running when the figure was read
+                {"task_id": "after", "begin_time": 2000, "end_time": 5600},
+                {"task_id": "running", "begin_time": 6000, "end_time": 0}]       # not ended: counted once it ends
+        self.assertEqual(core.maint_count(entry, rows), 600 + 3600)
+        self.assertEqual(core.maint_count(entry, rows), 0)                       # read again: nothing twice
+        rows[3]["end_time"] = 6060
+        self.assertEqual(core.maint_count(entry, rows), 60)
+        self.assertAlmostEqual(core.maint_hours_s(entry) / 3600, 1744.8 + (600 + 3600 + 60) / 3600)
+
+    def test_cleaned_tasks_keep_when_they_were_done_and_drop_bad_input(self):
+        old = [{"id": "t1", "name": "Grease", "interval_h": None, "interval_days": 90, "done_s": 5.0, "done_at": 7.0, "notified": 7.0}]
+        out = core.clean_tasks([{"id": "t1", "name": " Grease rods ", "interval_h": "200", "interval_days": "90"},
+                                {"id": "forged", "name": "Belts", "interval_h": "-3", "interval_days": "abc"},
+                                {"name": "   "}, "junk"], old, 99.0, now=50.0)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0], {"id": "t1", "name": "Grease rods", "interval_h": 200.0, "interval_days": 90.0,
+                                  "done_s": 5.0, "done_at": 7.0, "notified": 7.0})
+        self.assertNotEqual(out[1]["id"], "forged")                       # an id the file does not know is not trusted
+        self.assertEqual((out[1]["interval_h"], out[1]["interval_days"], out[1]["done_s"], out[1]["done_at"]), (None, None, 99.0, 50.0))
+
+    def test_snapmaker_hours_come_from_the_printer_and_a_due_task_is_told_once(self):
+        view = self.read(self.p_u1)
+        self.assertEqual((view["mode"], view["hours"], view["can_printer"]), ("printer", 1000.0, True))
+        self.assertEqual(len(view["tasks"]), 6)
+        self.assertFalse(view["due"])                                     # defaults count from the first reading
+        tasks = [dict(t, interval_h=5 if i == 0 else t["interval_h"]) for i, t in enumerate(view["tasks"])]
+        self.save(self.p_u1, mode="printer", tasks=tasks)
+        self.u1.print_seconds += 6 * 3600
+        view = self.read(self.p_u1)
+        self.assertEqual((view["hours"], view["due"]), (1006.0, 1))
+        self.assertEqual(self.notes, [("warning", "Farm Send: U1-1 maintenance due: %s" % tasks[0]["name"])])
+        self.read(self.p_u1)
+        other = FarmApp(self.folder.name, [].append, lambda level, text: self.notes.append((level, text)))
+        other.check_maintenance(force=True, only=self.p_u1["id"])          # a second OrcaSlicer window
+        wait_for(lambda: not other._maint_busy)
+        self.assertEqual(len(self.notes), 1)                              # told once, in one window
+        self.app.handle({"command": "maint_done", "printer_id": self.p_u1["id"], "task_id": tasks[0]["id"]})
+        view = self.app._maint_view(self.p_u1)
+        self.assertEqual((view["due"], view["tasks"][0]["text"]), (0, "due in 5 h / 30 d"))
+        self.u1.print_seconds += 5 * 3600
+        self.read(self.p_u1)
+        self.assertEqual(len(self.notes), 2)                              # a new round is told again
+
+    def test_cc2_hours_start_from_the_screen_figure_and_add_its_history(self):
+        view = self.read(self.p_cc2)
+        self.assertEqual((view["mode"], view["base_set"], view["can_printer"]), ("counted", False, False))
+        tasks = [dict(t, interval_h=10) for t in view["tasks"]]
+        view = self.save(self.p_cc2, mode="printer", base_h=1744.8, tasks=tasks)    # "printer" is refused for a CC2
+        self.assertEqual(view["mode"], "counted")
+        self.assertAlmostEqual(view["hours"], 1744.8)
+        self.assertEqual(view["due"], 0)                                  # entering the figure makes nothing due
+        base_at = view["base_at"]
+        self.cc2.history.extend([{"task_id": "before", "task_name": "a.gcode", "begin_time": base_at - 7200, "end_time": base_at - 3600, "task_status": 1},
+                                 {"task_id": "screen", "task_name": "b.gcode", "begin_time": base_at + 10, "end_time": base_at + 10 + 4 * 3600, "task_status": 1}])
+        view = self.read(self.p_cc2)
+        self.assertAlmostEqual(view["hours"], 1748.8)
+        self.read(self.p_cc2)
+        self.assertAlmostEqual(self.app._maint_view(self.p_cc2)["hours"], 1748.8)  # each print counted once
+        self.assertEqual(self.notes, [])
+        self.cc2.history.append({"task_id": "long", "task_name": "c.gcode", "begin_time": base_at + 20000, "end_time": base_at + 20000 + 7 * 3600, "task_status": 1})
+        view = self.read(self.p_cc2)
+        self.assertEqual(view["due"], 6)
+        self.assertEqual(len(self.notes), 6)
+
+    def test_a_removed_printer_drops_its_maintenance(self):
+        self.read(self.p_u1)
+        self.assertIsNotNone(self.app.maint.get(self.p_u1["id"]))
+        self.app.handle({"command": "delete_printer", "id": self.p_u1["id"]})
+        self.assertIsNone(self.app.maint.get(self.p_u1["id"]))
 
 
 if __name__ == "__main__":

@@ -186,6 +186,15 @@ If you install both the Plugin Hub copy and a local file copy, only one can be a
 - Printers are reached over plain HTTP, MQTT and websocket on your local network, as the vendors' own slicers do. Use it on a network you trust.
 - **Debug log**: off unless you switch it on in Settings; cleaned of codes, addresses and names before anything is written; never sent anywhere. See [Settings and the debug log](#settings-and-the-debug-log).
 
+## Maintenance
+
+The **Maintenance** box lists each printer's print hours and the next task due. **Open** a printer to edit it:
+
+- **Print hours.** A Snapmaker U1 reports its lifetime print time itself (Moonraker's job totals). A Centauri Carbon 2 keeps its total only on the Device Info screen, which is not reachable over the network: enter that figure once (hours and minutes), and Farm Send adds every print in the printer's history that ends after it, whoever started it. The CC2 keeps only its last 50 prints, so a gap of more than about 50 prints with no OrcaSlicer open loses some; correct it by entering the screen's figure again. Any other printer adds the prints Farm Send saw end. Hours are read every 10 minutes while the panel is open.
+- **Tasks.** Each task is due after its print hours, its days, or whichever comes first. **Done** starts the count again from now. A due task shows a reminder in OrcaSlicer that stays until closed, once per task until it is marked done. Defaults come from the makers' guides (calendar intervals); print-hour intervals are yours to set.
+
+Kept in `farm_send_maintenance.json` in the plugin's storage folder, shared by every OrcaSlicer window.
+
 ## Print history
 
 **Print history** at the bottom of the panel lists every print started from the panel: the item, the printer, when, how many parts, how long it took and how it ended (finished, cancelled, error, or stopped early), plus the good-parts count if you entered one at **Bed cleared**. A table counts, per printer, started, finished and not finished prints and the share that finished; a menu shows one printer's prints only; entries are grouped by day. **Copy as CSV** puts the list on the clipboard for a spreadsheet. It is kept in `farm_send_runs.json` in the plugin's storage folder, newest 2000 prints. Prints started at the printer are not recorded, and an ending is only noticed while the panel is open.
@@ -264,6 +273,7 @@ These pass the automated tests, which use stand-in printers, but have not been s
 - **Automatic daily G-code clean-up**, and G-code clean-up deleting real files (only probe files have been deleted on a real CC2; U1 file delete is proven).
 - **Paused and error notices.** The U1 runout reason was read from a real U1-2 runout (2026-12-02, exception 523/1/0); tangles, camera checks and every CC2 code come from the firmware and ElegooSlicer tables, not from a real pause.
 - **Clean-up guards**: a busy CC2 refusing video clean-up, and a U1 keeping the recording of the print that is running.
+- **Maintenance reminders** (0.5.8): the U1 total and CC2 history reads were checked against the real printers by hand (2026-12-03); the reminders and counting have run only against the stand-in printers.
 - **Multi-color CC2 jobs** (several rolls in one print) and **Windows / macOS**.
 - **Everything about the first Centauri Carbon** (0.4.0, experimental): never run on a real one.
 - **Sliced plates surviving a plugin reload** (0.3.22) inside OrcaSlicer itself: proven by tests; the window-id part relies on OrcaSlicer keeping Python running across a reload, read from its source.

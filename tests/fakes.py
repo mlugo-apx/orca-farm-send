@@ -27,6 +27,7 @@ class FakeMoonraker:
         self.drop_start_reply = False   # start the print, then lose the answer (connection closed)
         self.extruded = None            # print_stats filament_used to report (mm); None = not reported
         self.exception = {}             # print_stats exception: why a Snapmaker paused, {} when it did not say
+        self.print_seconds = 1000 * 3600.0   # lifetime print time in Moonraker's job totals
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -103,6 +104,8 @@ class FakeMoonraker:
                 elif self.path.startswith("/printer/objects/query?configfile"):
                     self._json(200, {"result": {"status": {"configfile": {"settings": {
                         "extruder": {"nozzle_diameter": outer.nozzle} if outer.nozzle else {}, "extruder3": {}}}}}})
+                elif self.path.startswith("/server/history/totals"):
+                    self._json(200, {"result": {"job_totals": {"total_jobs": 3.0, "total_print_time": outer.print_seconds}, "auxiliary_totals": []}})
                 elif self.path.startswith("/server/history/list"):
                     self._json(200, {"result": {"count": len(outer.jobs), "jobs": [{"job_id": outer.jobs[-1], "status": "completed",
                                                                                    "filename": outer.started[-1] if outer.started else ""}]}})

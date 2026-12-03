@@ -125,6 +125,7 @@
 <div id="multi" class="box" style="display:none"></div>
 <div id="printers"></div>
 <div class="box" id="storage" style="display:none;margin-top:14px"></div>
+<div class="box" id="maint" style="display:none;margin-top:14px"></div>
 <p id="empty" class="muted" style="display:none">No printers yet. Use Import to pull them from your printer presets, or Add.</p>
 
 <div class="row spread small muted" style="margin-top:14px"><button type="button" id="debug-on" class="warnbtn" style="display:none" title="The debug log is recording. Click for Settings."></button><span></span>
@@ -138,7 +139,7 @@
   var state = { printers: [], jobs: [], job_for: {}, status: {}, sends: {}, slicing: false,
                 combos: [], types: [], current: null, combo_note: { text: "" }, can_switch: false,
                 library: [], folders: [], orders: [], order_plates: {}, toolhead_names: ["", "", "", ""], storage: {}, cleanup: { mode: "age", days: 30, keep: 50, auto: false, text: "" },
-                video_cleanup: { mode: "age", days: 30, keep: 50, auto: false, text: "" } };
+                video_cleanup: { mode: "age", days: 30, keep: 50, auto: false, text: "" }, maintenance: {} };
   var selected = {};
   var expanded = {};   // busy printers shown as a full card instead of one line
   var collapsed = {};  // available and needs-attention printers folded to one line
@@ -1427,7 +1428,101 @@
     };
   }
 
-  function render() { renderJob(); renderMulti(); renderPrinters(); renderStorage(); }
+  // ---- maintenance: print hours per printer and the tasks due by hours or days ---------------------------------------
+  function hoursText(h) {
+    if (h == null) return "–";
+    var whole = Math.floor(h), mins = Math.round((h - whole) * 60);
+    if (mins === 60) { whole += 1; mins = 0; }
+    return whole + " h" + (whole < 1000 ? " " + mins + " min" : "");
+  }
+  function maintNext(m) {
+    var tasks = (m && m.tasks) || [];
+    var due = tasks.filter(function (t) { return t.due; });
+    if (due.length) return { cls: "err", text: due.length === 1 ? due[0].name : due.length + " tasks due" };
+    var soon = tasks.filter(function (t) { return t.soon; });
+    if (soon.length) return { cls: "warn", text: soon[0].name + " (" + soon[0].text + ")" };
+    return { cls: "muted", text: tasks.length ? "nothing due" : "no tasks" };
+  }
+  function renderMaint() {
+    $("maint").style.display = state.printers.length ? "block" : "none";
+    var body = state.printers.map(function (p) {
+      var m = state.maintenance[p.id], next = maintNext(m);
+      var hint = m && m.mode === "counted" && !m.base_set ? " title='Counted from when Farm Send started counting. Open it to enter the total from the printer screen.'" : "";
+      return "<tr><td class='file'>" + esc(p.name) + "</td><td class='num'" + hint + ">" + (m ? hoursText(m.hours) + (m.mode === "counted" && !m.base_set ? "*" : "") : "–") + "</td>" +
+             "<td class='file " + next.cls + "' title='" + esc(next.text) + "'>" + esc(next.text) + "</td>" +
+             "<td class='num'><button type='button' class='ghost' data-maint='" + esc(p.id) + "'>Open</button></td></tr>";
+    }).join("");
+    $("maint").innerHTML = "<div class='row spread'><span class='card-title'>Maintenance</span></div>" +
+      "<table class='store-table small'><thead><tr><th>Printer</th><th class='num' title='Print hours'>Hours</th><th>Next</th><th></th></tr></thead><tbody>" + body + "</tbody></table>" +
+      (state.printers.some(function (p) { var m = state.maintenance[p.id]; return m && m.mode === "counted" && !m.base_set; })
+        ? "<p class='tiny muted' style='margin:6px 0 0'>* counted from when Farm Send started. Open the printer to enter the total its screen shows.</p>" : "");
+    Array.prototype.forEach.call($("maint").querySelectorAll("button[data-maint]"), function (button) {
+      button.onclick = function () { maintDialog(byId(button.dataset.maint)); };
+    });
+  }
+  function maintTaskRow(t) {
+    return "<div class='box' data-task='" + esc(t.id || "") + "' style='padding:6px 8px;margin-top:6px'>" +
+      "<div class='row' style='gap:4px'><input class='t-name' style='flex:1;min-width:0' value='" + esc(t.name || "") + "' placeholder='What to do'>" +
+      "<button type='button' class='icon t-del' title='Remove this task' aria-label='Remove this task'>&times;</button></div>" +
+      "<div class='row small' style='gap:4px;margin-top:4px;flex-wrap:wrap'>every <input class='t-h' type='number' min='1' step='1' style='width:64px' value='" + esc(t.interval_h || "") + "' placeholder='-'> print h" +
+      " or <input class='t-d' type='number' min='1' step='1' style='width:56px' value='" + esc(t.interval_days || "") + "' placeholder='-'> days</div>" +
+      (t.id ? "<div class='row spread small' style='margin-top:4px'><span class='" + (t.due ? "err" : t.soon ? "warn" : "muted") + "'>" + esc(t.text) +
+        (t.done_at ? " · last done " + esc(new Date(t.done_at * 1000).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })) : "") + "</span>" +
+        "<button type='button' class='quiet sm t-done' data-done='" + esc(t.id) + "' title='Mark it done now: the next one counts from here'>Done</button></div>" : "") +
+      "</div>";
+  }
+  function maintDialog(p) {
+    if (!p) return;
+    var m = state.maintenance[p.id] || { tasks: [], mode: "counted" };
+    var counted = m.mode !== "printer";
+    var source = m.can_printer
+      ? "<div class='check'><input type='radio' name='m-mode' id='m-printer'" + (counted ? "" : " checked") + "><label for='m-printer'>From the printer (its own lifetime total)</label></div>" +
+        "<div class='check' style='margin-top:4px'><input type='radio' name='m-mode' id='m-counted'" + (counted ? " checked" : "") + "><label for='m-counted'>Counted by Farm Send from a starting figure</label></div>"
+      : "";
+    var where = p.kind === "elegoo_cc2"
+      ? "Read <b>Total Printing Time</b> on the printer's Device Info screen and enter it here. Farm Send then adds every print in the printer's history, including prints started at the screen or from another slicer."
+      : "Enter the printer's total print time if you know it. Farm Send then adds the prints it sees end (prints it started).";
+    showDialog("<h4>Maintenance: " + esc(p.name) + "</h4>" +
+      "<div class='kv'><span class='k'>Print hours</span><span class='v'>" + esc(hoursText(m.hours)) +
+        (m.mode === "counted" && !m.base_set ? " <span class='muted'>(counted since Farm Send started)</span>" : "") + "</span>" +
+        (m.error ? "<span class='k'>Last read</span><span class='v err'>" + esc(m.error) + "</span>" : "") + "</div>" +
+      (source ? "<div style='margin-top:8px'>" + source + "</div>" : "") +
+      "<div id='m-base-row'><p class='small muted' style='margin:8px 0 0'>" + where + "</p>" +
+        "<div class='row small' style='gap:4px;margin-top:4px'>Total now <input id='m-bh' type='number' min='0' step='1' style='width:72px' placeholder='" + esc(m.hours != null ? Math.floor(m.hours) : "") + "'> h " +
+        "<input id='m-bm' type='number' min='0' max='59' step='1' style='width:52px' placeholder='0'> min</div>" +
+        "<p class='tiny muted' style='margin:2px 0 0'>Leave empty to keep the count as it is.</p></div>" +
+      "<h4 style='margin-top:14px'>Tasks</h4>" +
+      "<p class='tiny muted' style='margin:0'>Due when either interval passes. Days come from the maker's guide; print hours are yours to set. A reminder appears in OrcaSlicer once per task until you mark it done.</p>" +
+      "<div id='m-tasks'>" + (m.tasks || []).map(maintTaskRow).join("") + "</div>" +
+      "<div class='actions'><button type='button' class='ghost' id='m-add'>+ Add a task</button></div>" +
+      "<div class='dialog-actions'><button type='button' class='quiet' id='dlg-cancel'>Close</button><button type='button' id='dlg-ok'>Save</button></div>");
+    function sync() { $("m-base-row").style.display = !$("m-printer") || $("m-counted").checked ? "block" : "none"; }
+    if ($("m-printer")) { $("m-printer").onchange = sync; $("m-counted").onchange = sync; }
+    sync();
+    function wire() {
+      Array.prototype.forEach.call($("m-tasks").querySelectorAll(".t-del"), function (b) {
+        b.onclick = function () { b.closest("[data-task]").remove(); };
+      });
+      Array.prototype.forEach.call($("m-tasks").querySelectorAll(".t-done"), function (b) {
+        b.onclick = function () { send("maint_done", { printer_id: p.id, task_id: b.dataset.done }); b.disabled = true; b.textContent = "Done ✓"; };
+      });
+    }
+    wire();
+    $("m-add").onclick = function () { $("m-tasks").insertAdjacentHTML("beforeend", maintTaskRow({})); wire(); };
+    $("dlg-cancel").onclick = hideDialog;
+    $("dlg-ok").onclick = function () {
+      var tasks = Array.prototype.map.call($("m-tasks").querySelectorAll("[data-task]"), function (row) {
+        return { id: row.dataset.task || null, name: row.querySelector(".t-name").value,
+                 interval_h: row.querySelector(".t-h").value, interval_days: row.querySelector(".t-d").value };
+      });
+      var h = $("m-bh").value, mins = $("m-bm").value, base = null;
+      if (h !== "" || mins !== "") base = (parseFloat(h) || 0) + (parseFloat(mins) || 0) / 60;
+      send("maint_save", { printer_id: p.id, mode: $("m-printer") && $("m-printer").checked ? "printer" : "counted", base_h: base, tasks: tasks });
+      hideDialog();
+    };
+  }
+
+  function render() { renderJob(); renderMulti(); renderPrinters(); renderStorage(); renderMaint(); }
 
   function byId(id) { return state.printers.filter(function (p) { return p.id === id; })[0]; }
 
@@ -1599,7 +1694,7 @@
   orca.onMessage(function (message) {
     if (!message) return;
     if (message.command === "state") {
-      ["printers", "jobs", "job_for", "plate_choices", "picks", "slicing", "combos", "types", "library", "folders", "orders", "order_plates", "toolhead_names", "current", "combo_note", "can_switch", "storage", "cleanup", "video_cleanup"].forEach(function (key) { if (key in message) state[key] = message[key]; });
+      ["printers", "jobs", "job_for", "plate_choices", "picks", "slicing", "combos", "types", "library", "folders", "orders", "order_plates", "toolhead_names", "current", "combo_note", "can_switch", "storage", "cleanup", "video_cleanup", "maintenance"].forEach(function (key) { if (key in message) state[key] = message[key]; });
       if (message.version) $("version").textContent = (/^\d/.test(message.version) ? "v" : "") + message.version;
       if ("newer" in message) {
         var problems = message.problems || [];
@@ -1639,6 +1734,8 @@
     } else if (message.command === "library_result") {
       if (message.ok) { hideDialog(); libNote = message.text ? { ok: true, text: message.text } : null; plateView = "library"; renderJob(); }
       else if ($("l-result")) { $("l-result").className = "small err"; $("l-result").textContent = message.text; }
+    } else if (message.command === "maintenance") {
+      state.maintenance[message.id] = message.maintenance; renderMaint();
     } else if (message.command === "storage") {
       if (counting > 0) counting -= 1;
       state.storage[message.id] = message.storage; renderStorage(); renderPrinters();

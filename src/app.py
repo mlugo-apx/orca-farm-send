@@ -11,7 +11,8 @@ import time
 import uuid
 
 from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
-                  storage_summary, old_list, PrinterStore, can_start, job_filename, make_client, model_key, model_matches,
+                  storage_summary, old_list, PrinterStore, MaintenanceLog, MAINTENANCE_FILE, maint_entry, maint_hours_s, maint_count,
+                  maint_task_state, clean_tasks, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_event, strip_model_suffix, validate_printer, part_name)
 # BUNDLE-STRIP-END
 
@@ -28,6 +29,7 @@ NEWER_CHECK_INTERVAL = 60.0    # seconds between looks for a newer installed Far
 STATUS_MIN_INTERVAL_CC2 = 8.0   # each CC2 poll is a full MQTT connect + register; be gentle
 STORAGE_INTERVAL = 600.0        # how often each printer's stored files are counted
 AUTO_CLEAN_INTERVAL = 86400.0   # automatic cleanup runs at most once a day per printer
+MAINT_INTERVAL = 600.0          # how often each printer's print hours are read for the maintenance reminders
 BLOCKED_TEXT = "OrcaSlicer blocked network access to this printer. Approve the permission prompt, then click Refresh."
 
 
@@ -105,6 +107,8 @@ class FarmApp:
         # The printer's own id of its newest job when its bed was last known clear (Snapmaker U1 for now).
         self.bed_jobs = BedLog(os.path.join(storage_dir, "farm_send_bed_jobs.json"))
         self.cleaned = BedLog(os.path.join(storage_dir, "farm_send_cleaned.json"))   # last automatic cleanup per printer
+        self.maint = MaintenanceLog(os.path.join(storage_dir, MAINTENANCE_FILE))
+        self._maint_at, self._maint_busy, self._maint_error = {}, set(), {}
         self.storage = {}         # printer id -> {count, bytes, oldest, removable, many, error}
         self._storage_at = {}
         self._storage_busy = set()
@@ -756,12 +760,13 @@ class FarmApp:
                 "order_plates": self._open_plates(),
                 "toolhead_names": list(self.orders.toolhead_names),
                 "storage": dict(self.storage),
+                "maintenance": self._maint_views(),
                 "cleanup": dict(self.store.cleanup, text=rule_text(self.store.cleanup)),
                 "video_cleanup": dict(self.store.video_cleanup, text=rule_text(self.store.video_cleanup)),
                 "version": self.version(),
                 "newer": self.newer,
                 # A shared file that was damaged (kept aside) or could not be read (nothing is saved over it).
-                "problems": [p for p in (self.store.problem, self.orders.problem, self.runs.problem) if p],
+                "problems": [p for p in (self.store.problem, self.orders.problem, self.runs.problem, self.maint.problem) if p],
                 "current": dict(self.current) if self.current else None,
                 "combo_note": dict(self.combo_note),
                 "can_switch": self._apply_presets is not None,
@@ -1102,6 +1107,7 @@ class FarmApp:
             self.beds.forget(printer_id)
             self._notes_cleared[printer_id] = time.time()
             self.bed_jobs.forget(printer_id)
+        self.maint.change(printer_id, lambda entry: None)
         if had_note:
             self._save_notices()
         self.post_state()
@@ -1958,6 +1964,161 @@ class FarmApp:
     def _cmd_check_storage(self, message):
         self.check_storage(force=True)
 
+    # ---- maintenance: print hours per printer and reminders ------------------------------------------------------------
+    def check_maintenance(self, force=False, only=None):
+        """Read each printer's print hours now and then (a quiet background job) and remind when a task falls due."""
+        now = time.monotonic()
+        todo = []
+        with self.lock:
+            for printer in self.store.printers:
+                printer_id = printer["id"]
+                if (only is not None and printer_id != only) or printer_id in self._maint_busy:
+                    continue
+                if not force and printer_id in self._maint_at and now - self._maint_at[printer_id] < MAINT_INTERVAL:
+                    continue
+                if (self.status.get(printer_id) or {}).get("state_text") == "Blocked":
+                    continue        # OrcaSlicer asked the user about it: another read would queue another prompt
+                self._maint_busy.add(printer_id)
+                self._maint_at[printer_id] = now
+                todo.append(dict(printer))
+        for printer in todo:
+            self._spawn(self._maint_worker, printer)
+
+    def _own_runs(self, printer_id):
+        """The prints Farm Send saw end on a printer, as history rows, for a printer whose own history is not read."""
+        self.runs.sync()
+        return [{"task_id": "run-" + str(run.get("id")), "begin_time": run.get("started_at"), "end_time": run.get("ended_at")}
+                for run in self.runs.runs if run.get("printer_id") == printer_id and run.get("ended_at")]
+
+    def _maint_worker(self, printer):
+        printer_id, kind = printer["id"], printer.get("kind")
+        mode = (self.maint.get(printer_id) or {}).get("mode") or ("printer" if kind == KIND_MOONRAKER else "counted")
+        seconds, history, error = None, None, ""
+        try:
+            if mode == "printer" and kind == KIND_MOONRAKER:
+                seconds = make_client(printer, timeout=8).print_seconds()
+                if seconds is None:
+                    error = "The printer did not report its print time"
+            elif kind == KIND_CC2:
+                history = make_client(printer, timeout=8).print_history()
+            else:
+                history = self._own_runs(printer_id)
+        except FarmError as problem:
+            error = str(problem)
+        except PermissionError:
+            error = BLOCKED_TEXT
+        except Exception:
+            debug("error", "maintenance read of %s: %s" % (printer.get("name", ""), debug_trace()))
+            error = "Could not read the print hours"
+        due_now = []
+
+        def update(entry):
+            entry = entry or maint_entry(kind)
+            if seconds is not None:
+                entry["printer_s"] = seconds
+            if history is not None:
+                maint_count(entry, history)
+            if seconds is not None or history is not None:
+                entry["read_at"] = time.time()
+            hours = maint_hours_s(entry)
+            for task in entry.get("tasks") or []:
+                if task.get("done_s") is None and hours is not None:
+                    task["done_s"] = hours          # first reading: tasks count from now
+                state = maint_task_state(task, hours)
+                # Told once per round: Done starts a new round (done_at changes). Another window that reads the
+                # same file sees "notified" already set, so a due task is told in one window only.
+                if state["due"] and task.get("notified") != task.get("done_at"):
+                    task["notified"] = task.get("done_at")
+                    due_now.append(task.get("name", ""))
+            return entry
+        try:
+            with self.lock:
+                if self.store.get(printer_id) is None:
+                    return
+                self._maint_error[printer_id] = error
+            entry = self.maint.change(printer_id, update)
+        finally:
+            with self.lock:
+                self._maint_busy.discard(printer_id)
+        if entry is not None:
+            self.post({"command": "maintenance", "id": printer_id, "maintenance": self._maint_view(printer, entry)})
+        for name in due_now:
+            self._notify("warning", "Farm Send: %s maintenance due: %s" % (printer.get("name") or "Printer", name))
+
+    def _maint_view(self, printer, entry=None):
+        """What the panel shows for one printer. Hours are print hours."""
+        kind = printer.get("kind")
+        entry = entry or self.maint.get(printer["id"]) or maint_entry(kind)
+        hours = maint_hours_s(entry)
+        tasks = []
+        for task in entry.get("tasks") or []:
+            state = maint_task_state(task, hours)
+            tasks.append(dict({k: task.get(k) for k in ("id", "name", "interval_h", "interval_days", "done_at")},
+                              due=state["due"], soon=state["soon"], text=state["text"]))
+        return {"mode": entry.get("mode"), "can_printer": kind == KIND_MOONRAKER,
+                "hours": None if hours is None else hours / 3600.0,
+                "base_h": float(entry.get("base_s") or 0) / 3600.0, "base_set": bool(entry.get("base_set")),
+                "base_at": entry.get("base_at"), "counted_h": float(entry.get("counted_s") or 0) / 3600.0,
+                "read_at": entry.get("read_at"), "error": self._maint_error.get(printer["id"], ""),
+                "own_runs": kind not in (KIND_CC2, KIND_MOONRAKER) or (kind == KIND_MOONRAKER and entry.get("mode") != "printer"),
+                "tasks": tasks, "due": sum(1 for t in tasks if t["due"]), "soon": sum(1 for t in tasks if t["soon"])}
+
+    def _maint_views(self):
+        return {printer["id"]: self._maint_view(printer) for printer in self.store.printers}
+
+    def _cmd_maint_save(self, message):
+        printer = self.store.get(message.get("printer_id"))
+        if printer is None:
+            return
+        kind, now = printer.get("kind"), time.time()
+        mode = message.get("mode")
+        try:
+            base_h = float(message["base_h"]) if message.get("base_h") not in (None, "") else None
+        except (TypeError, ValueError):
+            base_h = None
+        if base_h is not None and not 0 <= base_h <= 200000:
+            base_h = None
+
+        def update(entry):
+            entry = entry or maint_entry(kind, now)
+            before = maint_hours_s(entry)
+            if mode == "counted" or (mode == "printer" and kind == KIND_MOONRAKER):
+                entry["mode"] = mode
+            if entry["mode"] == "counted" and base_h is not None:
+                # A new starting figure (read off the printer's screen): count the prints that end from now on.
+                entry.update(base_s=base_h * 3600.0, base_at=now, counted_s=0.0, base_set=True)
+            after = maint_hours_s(entry)
+            if before is not None and after is not None and after != before:
+                # The hour count moved (a figure entered, or a different source): each task keeps the hours
+                # it has run since it was last done, instead of falling due or resetting.
+                for task in entry.get("tasks") or []:
+                    if task.get("done_s") is not None:
+                        task["done_s"] = float(task["done_s"]) + (after - before)
+            if isinstance(message.get("tasks"), list):
+                entry["tasks"] = clean_tasks(message["tasks"], entry.get("tasks"), after, now)
+            return entry
+        if self.maint.change(printer["id"], update) is None:
+            self._notify("error", "Farm Send: could not save the maintenance settings for %s" % printer.get("name", ""))
+        self.post_state()
+        self.check_maintenance(force=True, only=printer["id"])
+
+    def _cmd_maint_done(self, message):
+        printer = self.store.get(message.get("printer_id"))
+        if printer is None:
+            return
+        task_id, now = message.get("task_id"), time.time()
+
+        def update(entry):
+            entry = entry or maint_entry(printer.get("kind"), now)
+            hours = maint_hours_s(entry)
+            for task in entry.get("tasks") or []:
+                if task.get("id") == task_id:
+                    task.update(done_s=hours, done_at=now, notified=None)
+            return entry
+        if self.maint.change(printer["id"], update) is None:
+            self._notify("error", "Farm Send: could not save that the task was done")
+        self.post_state()
+
     def _cmd_cleanup(self, message):
         """Remove the files the rule marks as old from each listed printer."""
         work = []
@@ -2118,6 +2279,7 @@ class FarmApp:
             self._spawn(self._status_worker, printer)
         if only is None:
             self.check_storage()
+            self.check_maintenance()
             self.check_newer(now)
 
     def _settle_start(self, printer_id, status, asked_at):

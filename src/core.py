@@ -1185,6 +1185,14 @@ class ElegooCC2:
         self._add_layers(found)
         return found
 
+    def print_history(self):
+        """The prints in the printer's history, whoever started them: [{task_id, begin_time, end_time}].
+        The printer keeps only its last 50 (measured on firmware 02.01.01.13, 2026-12-03)."""
+        with self._session() as session:
+            reply = session.request(CC2_GET_HISTORY, {}, timeout=15)
+        _cc2_check(reply, "Could not read the print history")
+        return [t for t in reply.get("history_task_list") or [] if isinstance(t, dict) and t.get("task_id")]
+
     def _add_layers(self, recordings):
         """Fill in each recording's layer count from its G-code file, which the printer makes one
         frame per layer from. Counts are read while the G-code is still there (a later G-code
@@ -2424,6 +2432,12 @@ class Moonraker:
     def delete_file(self, filename):
         http_json("http://%s/server/files/gcodes/%s" % (self.address, urllib.parse.quote(filename)), method="DELETE",
                   headers=self._headers(), timeout=self.timeout)
+
+    def print_seconds(self):
+        """The printer's lifetime print time in seconds, from Moonraker's job history, or None."""
+        totals = ((self._get("/server/history/totals").get("result") or {}).get("job_totals") or {})
+        value = totals.get("total_print_time")
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
 
     def list_videos(self):
         """The time-lapse recordings a Snapmaker keeps, one entry per recording (see video_sets).
@@ -3682,6 +3696,209 @@ def bed_needs_clearing(known, status):
     if state == "idle" and known is None:
         return bool(status.get("last_result"))
     return None
+
+
+# --------------------------------------------------------------------------------------
+# Maintenance: print hours per printer, and reminders by print hours and/or days
+# --------------------------------------------------------------------------------------
+
+MAINTENANCE_FILE = "farm_send_maintenance.json"
+MAINT_SEEN_MAX = 400          # history ids remembered per printer; the CC2 keeps only its last 50
+MAINT_SOON = 0.1              # "due soon" in the last tenth of an interval
+
+# Defaults from the makers' own guides, read 2026-12-03. Snapmaker: wiki "U1 core components maintenance
+# guide" (its table gives each interval). Elegoo: wiki "Printer Maintenance Guide" for the Centauri Carbon 2
+# lists the tasks without intervals; its Centauri Carbon "Routine Maintenance" page says every 3 months.
+# Both give calendar intervals only, so print-hour intervals start empty for the user to set.
+DEFAULT_TASKS = {
+    KIND_MOONRAKER: [
+        ("Clean and grease the linear shafts (white lithium grease)", 30),
+        ("Clean the X carbon rod (no grease on carbon)", 30),
+        ("Check the belt tension", 30),
+        ("Clean and grease the Z lead screws and nuts", 90),
+        ("Clean and grease the steel pins and balls", 90),
+        ("Clean the pogo pins (alcohol, no scraping)", 120),
+    ],
+    "elegoo": [
+        ("Clean the PEI plate", 90),
+        ("Clean and grease the X/Y shafts (white lithium grease)", 90),
+        ("Clean and grease the Z shaft and lead screw", 90),
+        ("Clean filament debris from the extruder gear box", 90),
+        ("Re-tension the X/Y belts", 90),
+        ("Check and grease the auto-feeding module gears", 90),
+    ],
+}
+
+
+def default_tasks(kind, now=None):
+    now = time.time() if now is None else now
+    rows = DEFAULT_TASKS[KIND_MOONRAKER if kind == KIND_MOONRAKER else "elegoo"]
+    return [{"id": "t%d" % index, "name": name, "interval_h": None, "interval_days": days, "done_s": None,
+             "done_at": now, "notified": None} for index, (name, days) in enumerate(rows, 1)]
+
+
+def maint_entry(kind, now=None):
+    """A printer's maintenance record before anything is known. A Snapmaker reports its own print time;
+    anything else is counted by Farm Send from a starting figure (0 until the user enters one)."""
+    now = time.time() if now is None else now
+    return {"mode": "printer" if kind == KIND_MOONRAKER else "counted", "base_s": 0.0, "base_at": now,
+            "base_set": False, "counted_s": 0.0, "seen": [], "printer_s": None, "read_at": None,
+            "tasks": default_tasks(kind, now)}
+
+
+def maint_hours_s(entry):
+    """The print seconds the reminders count from, or None when not known yet."""
+    if entry.get("mode") == "printer":
+        return entry.get("printer_s")
+    return float(entry.get("base_s") or 0) + float(entry.get("counted_s") or 0)
+
+
+def maint_count(entry, tasks):
+    """Add the prints of a printer's history that ended after the starting figure was taken, each once.
+    tasks: [{task_id, begin_time, end_time}] (a CC2's history, or Farm Send's own runs). A print running
+    when the figure was taken adds only its time after that. Returns the seconds added."""
+    base_at = float(entry.get("base_at") or 0)
+    seen = list(entry.get("seen") or [])
+    known = set(seen)
+    added = 0.0
+    for task in tasks:
+        key, begin, end = str(task.get("task_id") or ""), task.get("begin_time"), task.get("end_time")
+        if not key or key in known or not isinstance(end, (int, float)) or not isinstance(begin, (int, float)):
+            continue
+        if end <= begin or end <= base_at:
+            continue            # not ended yet (end 0), or counted in the starting figure already
+        added += end - max(begin, base_at)
+        seen.append(key)
+        known.add(key)
+    entry["seen"] = seen[-MAINT_SEEN_MAX:]
+    entry["counted_s"] = float(entry.get("counted_s") or 0) + added
+    return added
+
+
+def maint_task_state(task, hours_s, now=None):
+    """{due, soon, left_h, left_days, text} for one task: due when either of its intervals has passed."""
+    now = time.time() if now is None else now
+    left_h = left_days = None
+    due = soon = False
+    if task.get("interval_h") and hours_s is not None and task.get("done_s") is not None:
+        left_h = float(task["interval_h"]) - (hours_s - float(task["done_s"])) / 3600.0
+        due = due or left_h <= 0
+        soon = soon or left_h <= float(task["interval_h"]) * MAINT_SOON
+    if task.get("interval_days"):
+        left_days = float(task["interval_days"]) - (now - float(task.get("done_at") or now)) / 86400.0
+        due = due or left_days <= 0
+        soon = soon or left_days <= float(task["interval_days"]) * MAINT_SOON
+    parts = []
+    if left_h is not None:
+        parts.append("%s h" % _maint_num(abs(left_h)))
+    if left_days is not None:
+        parts.append("%s d" % _maint_num(abs(left_days)))
+    if due:
+        over = [p for p, v in zip(parts, [x for x in (left_h, left_days) if x is not None]) if v <= 0]
+        text = "overdue by " + " / ".join(over) if over else "due"
+    elif parts:
+        text = "due in " + " / ".join(parts)
+    else:
+        text = "no interval set"
+    return {"due": due, "soon": soon and not due, "left_h": left_h, "left_days": left_days, "text": text}
+
+
+def _maint_num(value):
+    return str(int(round(value))) if value >= 10 else ("%.1f" % value).rstrip("0").rstrip(".")
+
+
+def clean_tasks(tasks, old_tasks, hours_s, now=None):
+    """Tasks as the panel sent them, checked. A new task counts from now; a kept task keeps when it was
+    last done. Names are cut at 120 characters; intervals must be positive numbers or empty."""
+    now = time.time() if now is None else now
+    before = {t.get("id"): t for t in old_tasks or []}
+    out, used = [], set()
+    for task in tasks or []:
+        if not isinstance(task, dict):
+            continue
+        name = str(task.get("name") or "").strip()[:120]
+        if not name:
+            continue
+
+        def interval(key, top):
+            try:
+                value = float(task.get(key))
+            except (TypeError, ValueError):
+                return None
+            return value if 0 < value <= top else None
+        old = before.get(task.get("id"))
+        key = task.get("id") if old else None
+        if not key or key in used:
+            key = "t" + uuid.uuid4().hex[:8]
+        used.add(key)
+        out.append({"id": key, "name": name, "interval_h": interval("interval_h", 100000),
+                    "interval_days": interval("interval_days", 3650),
+                    "done_s": old.get("done_s") if old else hours_s, "done_at": old.get("done_at") if old else now,
+                    "notified": old.get("notified") if old else None})
+    return out[:30]
+
+
+class MaintenanceLog:
+    """Print hours and maintenance tasks per printer, in one file every OrcaSlicer window shares. Each change
+    re-reads the file under a lock and writes it back, so two windows never undo each other's changes."""
+
+    def __init__(self, path):
+        self.path, self.problem = path, ""
+        self._stamp, self._data = None, {}
+        self._lock = threading.RLock()      # status workers and panel messages change it from different threads
+
+    def _read(self):
+        try:
+            data = read_store(self.path)
+        except StoreUnreadable as error:
+            self.problem = str(error)
+            return None
+        self.problem = ""
+        printers = (data or {}).get("printers")
+        return {str(k): v for k, v in printers.items() if isinstance(v, dict)} if isinstance(printers, dict) else {}
+
+    def all(self):
+        with self._lock:
+            return self._all()
+
+    def _all(self):
+        stamp = file_stamp(self.path)
+        if stamp != self._stamp:
+            data = self._read()
+            if data is not None:
+                self._stamp, self._data = stamp, data
+        return self._data
+
+    def get(self, printer_id):
+        entry = self.all().get(printer_id)
+        return json.loads(json.dumps(entry)) if entry else None
+
+    def change(self, printer_id, edit):
+        """edit(entry or None) returns the new entry (None removes it). Returns the entry written, or None
+        when the file could not be read or locked (nothing is written over it)."""
+        with self._lock:
+            return self._change(printer_id, edit)
+
+    def _change(self, printer_id, edit):
+        lock = _FileLock(self.path + ".lock")
+        if not lock.acquire(2):
+            return None
+        try:
+            data = self._read()
+            if data is None:
+                return None
+            entry = edit(json.loads(json.dumps(data.get(printer_id))) if data.get(printer_id) else None)
+            if entry is None:
+                data.pop(printer_id, None)
+            else:
+                data[printer_id] = entry
+            replace_private(self.path, json.dumps({"version": 1, "printers": data}, indent=1))
+            self._stamp, self._data = file_stamp(self.path), data
+            return entry
+        except OSError:
+            return None
+        finally:
+            lock.release()
 
 
 STORE_FILE = "farm_send_printers.json"
