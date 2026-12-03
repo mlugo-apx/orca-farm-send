@@ -2,7 +2,7 @@
 
 A docked panel for small print farms: slice a plate once per printer type, then upload it and start it on several printers at once, with live status for every printer.
 
-<img src="docs/panel.png" alt="Farm Send panel during a real order: U1-1 finished and waiting for Bed cleared, four printers busy with progress and finish times, and the Stored table with 39 old files to clean up" width="376">
+<img src="docs/panel.png" alt="Farm Send panel on its Printers tab: U1-3 finished and waiting for Bed cleared, CC2-1 open at 96 percent, three more printers busy with progress and finish times" width="336">
 
 - **Elegoo Centauri Carbon 2**: upload and start the print, on several printers at once from one dialog.
 - **Snapmaker U1**: upload and start the print, with bed leveling, flow calibration and time-lapse options.
@@ -61,7 +61,7 @@ The plugin cannot press Slice for you.
 
 **Library**
 
-<img src="docs/library.png" alt="Library view: folders of kept plates, each with its printer type, time, grams and a Send button" width="346">
+<img src="docs/library.png" alt="Library view: folders of kept plates with add, rename and delete buttons, above the five printer cards" width="336">
 
 For parts you print again and again. On a sliced plate's row click **Save**, name the item and enter how many parts are on the plate (the count is filled in when the G-code labels its parts). A plate already in the library shows **saved**.
 Centauri Carbon 2 G-code does not label its parts, so type that count yourself. In OrcaSlicer, right-click a part and open **Instances > Set number of instances**: the box shows how many copies are on the plate (click Cancel).
@@ -107,9 +107,9 @@ After **Slice all**, every plate is held for its printer type, one line each; cl
 
 **Stored files and cleanup**
 
-<img src="docs/videos.png" alt="Stored box on its Videos tab: a table of recordings, size and oldest recording per printer, how many are old under the rule, and Clean up" width="354">
+<img src="docs/videos.png" alt="Stored box on its Videos tab: a table of recordings, size and oldest recording per printer, how many are old under the rule, and Clean up" width="320">
 
-The **Stored** box at the bottom lists every printer with its file count, size and oldest file, and how many files count as old under your rule.
+The **Stored** box, on the **Maintenance** tab, lists every printer with its file count, size and oldest file, and how many files count as old under your rule.
 The pencil next to refresh sets the rule: keep files newer than N days, or keep the newest N files. **Clean up** shows what will be removed per printer, with each file's name, date and size under **Show the N files**, and asks before deleting. A file sent from a kept plate is marked "in the library as <name>" (matched by name). Every printer is ticked in that dialog; untick any you want to leave alone.
 The file a printer is printing is always kept. A Centauri Carbon 2 is only cleaned while idle. Deleted files cannot be brought back.
 
@@ -187,6 +187,8 @@ If you install both the Plugin Hub copy and a local file copy, only one can be a
 - **Debug log**: off unless you switch it on in Settings; cleaned of codes, addresses and names before anything is written; never sent anywhere. See [Settings and the debug log](#settings-and-the-debug-log).
 
 ## Maintenance
+
+<img src="docs/maintenance.png" alt="Maintenance tab: the Tasks table with each printer's print hours and next task, above the Stored table" width="336"> <img src="docs/maintenance-dialog.png" alt="CC2-1 maintenance dialog: 1744 h 48 min print hours and six tasks, each with when it is due and a Done button" width="328">
 
 The **Maintenance** tab (next to **Printers**, with a red count when something is due) holds the **Tasks** box and the **Stored** box. Tasks lists each printer's print hours and the next task due. **Open** a printer to edit it:
 
