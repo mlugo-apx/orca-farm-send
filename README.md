@@ -42,6 +42,8 @@ The U1s get the U1 plate and the CC2s get the CC2 plate, in one action.
 
 **Several plates for one printer type**
 
+<img src="docs/send-two-plates.png" alt="Start printing dialog: plate 1 to U1-1 and plate 2 to U1-2, PETG in toolhead 1 and PLA for supports in toolhead 2, with the loaded-color warning and Print in the loaded colors anyway" width="324">
+
 After **Slice all** of a project with several plates, each card of that type shows plate buttons (1, 2, ...): the card sends the plate picked there, and the plate ticked in the Plates list until you pick one. To send plate 1 to one printer and plate 2 to another, pick them on the two cards, select both and click **Upload and print on all**. Or select the printers and click **Spread plates**: plate 1 goes to the first, plate 2 to the next, and so on. A printer whose loaded material or color does not suit a plate gets the next plate that suits it, or is skipped and named beside the button.
 A card warns when the roll or toolhead its plate prints from is empty or holds another material or color. An upload only onto such a printer says "not started" and why.
 Upload and print refuses a printer holding another material there. One holding the right material in a clearly different color starts only after you tick **Print in the loaded color anyway** in the dialog (Snapmaker U1 and Centauri Carbon 2; a CC2's roll colors are the ones set on its screen).
@@ -188,7 +190,7 @@ If you install both the Plugin Hub copy and a local file copy, only one can be a
 
 ## Maintenance
 
-<img src="docs/maintenance.png" alt="Maintenance tab: the Tasks table with each printer's print hours and next task, above the Stored table" width="336"> <img src="docs/maintenance-dialog.png" alt="CC2-1 maintenance dialog: 1744 h 48 min print hours and six tasks, each with when it is due and a Done button" width="328">
+<img src="docs/maintenance.png" alt="Maintenance tab: the Tasks table with each printer's print hours, next task and failed prints in the last 30 days, above the Stored table" width="330"> <img src="docs/maintenance-dialog.png" alt="CC2-1 maintenance dialog: 1750 h 48 min print hours, six tasks with when each is due and a Done button, prints in the last 30 days, and Edit, History and Close" width="322">
 
 The **Maintenance** tab (next to **Printers**, with a red count when something is due) holds the **Tasks** box and the **Stored** box. Tasks lists each printer's print hours and the next task due. **Open** a printer to edit it:
 
