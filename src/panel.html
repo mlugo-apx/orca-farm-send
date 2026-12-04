@@ -797,22 +797,41 @@
       hideDialog();
     };
   }
+  // A print that was stopped or cancelled: why. The printer reports both the same way, so only the user
+  // can tell a failed print from a stop of their own. Only "failed" counts against the printer.
+  var STOP_REASONS = [["failed", "The print failed", "Spaghetti, came off the bed, clog, layer shift..."],
+                      ["operator", "My mistake", "Wrong file, wrong filament, stopped by accident: not the printer"],
+                      ["other", "Other reason", "Stopped on purpose for something else: not the printer"]];
   function bedCleared(printerId) {
-    var plate = state.order_plates[printerId];
-    if (!plate) { send("bed_cleared", { id: printerId }); return; }
-    var failed = (state.status[printerId] || {}).last_result !== "complete";
-    showDialog("<h4>Bed cleared: how many good parts?</h4><p class='small muted' style='margin:0'>This plate was " + esc(plate.item) + " x" + esc(plate.parts) +
-      ", printed for an order. Only good parts count toward it.</p>" +
-      "<label class='field'>Good parts<input id='b-good' type='number' min='0' max='" + esc(plate.parts) + "' value='" + (failed ? 0 : esc(plate.parts)) + "'></label>" +
+    var plate = state.order_plates[printerId], st = state.status[printerId] || {};
+    var stopped = st.ended === "stopped" || st.ended === "cancelled";
+    if (!plate && !stopped) { send("bed_cleared", { id: printerId }); return; }
+    var failed = st.last_result !== "complete";
+    var name = (byId(printerId) || {}).name || "This printer";
+    showDialog("<h4>Bed cleared" + (plate ? ": how many good parts?" : "") + "</h4>" +
+      (stopped ? "<p class='small' style='margin:0'>" + esc(name) + "'s print was " + esc(st.ended) + ". Why?</p>" +
+        "<div class='mlist'>" + STOP_REASONS.map(function (r) {
+          return "<div class='check'><input type='radio' name='b-why' id='b-why-" + r[0] + "' value='" + r[0] + "'>" +
+            "<label for='b-why-" + r[0] + "'>" + esc(r[1]) + " <span class='tiny muted'>" + esc(r[2]) + "</span></label></div>"; }).join("") +
+        "</div><p class='tiny muted' style='margin:4px 0 0'>Only a failed print counts against the printer. Not sure? Leave it empty.</p>" : "") +
+      (plate ? "<p class='small muted' style='margin:" + (stopped ? "10px" : "0") + " 0 0'>This plate was " + esc(plate.item) + " x" + esc(plate.parts) +
+        ", printed for an order. Only good parts count toward it.</p>" +
+        "<label class='field'>Good parts<input id='b-good' type='number' min='0' max='" + esc(plate.parts) + "' value='" + (failed ? 0 : esc(plate.parts)) + "'></label>" : "") +
       "<div class='dialog-actions'><button type='button' class='quiet' id='dlg-cancel'>Cancel</button><button type='button' id='dlg-ok'>Bed is clear</button></div>");
     $("dlg-cancel").onclick = hideDialog;
     $("dlg-ok").onclick = function () {
-      var good = parseInt($("b-good").value, 10);
-      if (!(good >= 0)) { $("b-good").focus(); return; }
-      send("bed_cleared", { id: printerId, good: Math.min(good, plate.parts) });
+      var message = { id: printerId };
+      if (plate) {
+        var good = parseInt($("b-good").value, 10);
+        if (!(good >= 0)) { $("b-good").focus(); return; }
+        message.good = Math.min(good, plate.parts);
+      }
+      var why = $("dialog").querySelector("input[name='b-why']:checked");
+      if (why) message.reason = why.value;
+      send("bed_cleared", message);
       hideDialog();
     };
-    $("b-good").select();
+    if (plate) $("b-good").select();
   }
   function saveToLibrary(jobId) {
     var job = state.jobs.filter(function (j) { return j.id === jobId; })[0];
@@ -1469,15 +1488,41 @@
       var hint = m && m.mode === "counted" && !m.base_set ? " title='Counted from when Farm Send started counting. Open it to enter the total from the printer screen.'" : "";
       return "<tr><td class='file'>" + esc(p.name) + "</td><td class='num'" + hint + ">" + (m ? hoursText(m.hours) + (m.mode === "counted" && !m.base_set ? "*" : "") : "–") + "</td>" +
              "<td class='file " + next.cls + "' title='" + esc(next.text) + "'>" + esc(next.text) + "</td>" +
+             failsCell(m) +
              "<td class='num'><button type='button' class='ghost' data-maint='" + esc(p.id) + "'>Open</button></td></tr>";
     }).join("");
     $("maint").innerHTML = "<div class='row spread'><span class='card-title'>Tasks</span></div>" +
-      "<table class='store-table small'><thead><tr><th>Printer</th><th class='num' title='Print hours'>Hours</th><th>Next</th><th></th></tr></thead><tbody>" + body + "</tbody></table>" +
+      "<table class='store-table small'><thead><tr><th>Printer</th><th class='num' title='Print hours'>Hours</th><th>Next</th><th class='num' title='Failed prints in the last 30 days, out of the prints that finished or failed (from Bed cleared)'>Failed 30 d</th><th></th></tr></thead><tbody>" + body + "</tbody></table>" +
       (state.printers.some(function (p) { var m = state.maintenance[p.id]; return m && m.mode === "counted" && !m.base_set; })
         ? "<p class='tiny muted' style='margin:6px 0 0'>* counted from when Farm Send started. Open the printer to enter the total its screen shows.</p>" : "");
     Array.prototype.forEach.call($("maint").querySelectorAll("button[data-maint]"), function (button) {
       button.onclick = function () { maintDialog(byId(button.dataset.maint)); };
     });
+  }
+  // Failed prints of the last 30 days for the Tasks table: "2 / 40", amber from 10%.
+  function failsCell(m) {
+    var r = m && m.results;
+    if (!r || !(r.finished + r.failed)) return "<td class='num muted'>\u2013</td>";
+    return "<td class='num" + (r.rate >= 0.1 ? " warn" : "") + "' title='" + esc(resultsText(r)) + "'>" + r.failed + " / " + (r.finished + r.failed) + "</td>";
+  }
+  function resultsText(r) {
+    var bits = [r.finished + " finished", r.failed + " failed"];
+    if (r.operator) bits.push(r.operator + " my mistake");
+    if (r.other) bits.push(r.other + " other reason");
+    if (r.unknown) bits.push(r.unknown + " not known");
+    return bits.join(", ") + (r.rate != null ? " (" + Math.round(100 * r.rate) + "% failed)" : "");
+  }
+  function maintHistory(p) {
+    var m = state.maintenance[p.id] || {}, rows = m.history || [];
+    showDialog("<h4>" + esc(p.name) + " maintenance done</h4>" +
+      (rows.length ? "<div class='mlist'>" + rows.map(function (h) {
+        return "<div class='mrow'><div class='mtxt'><div class='mname'>" + esc(h.name) + "</div><div class='tiny muted'>" +
+          esc(new Date(h.at * 1000).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })) +
+          (h.hours != null ? " \u00b7 at " + esc(hoursText(h.hours, true)) : "") + "</div></div></div>"; }).join("") + "</div>"
+        : "<p class='small muted' style='margin:0'>Nothing yet. Each Done is listed here with the date and print hours.</p>") +
+      "<div class='dialog-actions'><button type='button' class='quiet' id='m-back' style='margin-right:auto'>Back</button><button type='button' id='dlg-cancel'>Close</button></div>");
+    $("m-back").onclick = function () { maintDialog(p); };
+    $("dlg-cancel").onclick = hideDialog;
   }
   function dayText(t) { return t ? new Date(t * 1000).toLocaleDateString([], { month: "short", day: "numeric" }) : ""; }
   function everyText(t) {
@@ -1514,7 +1559,10 @@
       (m.error ? "<div class='tiny err' style='margin-top:2px'>Last read: " + esc(m.error) + "</div>" : "") +
       "<div class='mlist'>" + (rows || "<p class='small muted'>No tasks. Add some under Edit.</p>") + "</div>" +
       "<p class='tiny muted' style='margin:8px 0 0'>" + esc(maintNote(p)) + "</p>" +
-      "<div class='dialog-actions'><button type='button' class='quiet' id='m-edit' style='margin-right:auto'>Edit</button><button type='button' id='dlg-cancel'>Close</button></div>");
+      (m.results && (m.results.finished + m.results.failed + m.results.operator + m.results.other + m.results.unknown)
+        ? "<div class='small' style='margin-top:10px;font-weight:600'>Prints, last 30 days</div><div class='tiny" + (m.results.rate >= 0.1 ? " warn" : " muted") + "'>" + esc(resultsText(m.results)) + "</div>" : "") +
+      "<div class='dialog-actions'><button type='button' class='quiet' id='m-edit'>Edit</button><button type='button' class='quiet' id='m-hist' style='margin-right:auto'>History</button><button type='button' id='dlg-cancel'>Close</button></div>");
+    $("m-hist").onclick = function () { maintHistory(p); };
     Array.prototype.forEach.call($("dialog").querySelectorAll("button[data-done]"), function (b) {
       b.onclick = function () { send("maint_done", { printer_id: p.id, task_id: b.dataset.done }); b.disabled = true; b.textContent = "Done ✓"; };
     });
@@ -1671,23 +1719,27 @@
   $("btn-runs").onclick = function () { send("runs"); };
   // ---- print history: what the panel started and how it ended ---------------------------------
   var runsFilter = "";
+  var REASON_WORD = { failed: "failed", operator: "my mistake", other: "other reason" };
   function runsDialog(message) {
     var all = message.runs || [], printers = message.printers || [];
     var runs = runsFilter ? all.filter(function (r) { return r.printer === runsFilter; }) : all;
     var tone = { finished: "st-idle", cancelled: "st-busy", stopped: "st-busy", error: "st-error", open: "st-printing" };
     var word = { open: "printing or not seen ending" };
-    var csv = "started,printer,item,parts,of,result,good,took,source\n" + all.map(function (r) {
-      return [r.when, r.printer, r.item, r.parts == null ? "" : r.parts, r.of == null ? "" : r.of, r.result,
+    var csv = "started,printer,item,parts,of,result,reason,good,took,source\n" + all.map(function (r) {
+      return [r.when, r.printer, r.item, r.parts == null ? "" : r.parts, r.of == null ? "" : r.of, r.result, REASON_WORD[r.reason] || "",
               r.good == null ? "" : r.good, r.took, r.source].map(function (v) {
         return '"' + String(v).replace(/"/g, '""') + '"'; }).join(",");
     }).join("\n");
     // Per-printer totals as a small table, with how many of the ended prints finished.
     var table = printers.length ? "<table class='store-table small'><thead><tr><th>Printer</th><th class='num'>Started</th><th class='num'>Finished</th>" +
-      "<th class='num' title='Cancelled, stopped early or stopped with an error'>Not</th><th class='num' title='Finished out of the prints that ended'>Rate</th></tr></thead><tbody>" +
+      "<th class='num' title='Failed, stopped with an error, or stopped with no reason given'>Failed</th>" +
+      "<th class='num' title='Stopped by your own mistake or another reason (told at Bed cleared): not counted against the printer'>Not printer</th>" +
+      "<th class='num' title='Finished out of the prints that finished or failed'>Rate</th></tr></thead><tbody>" +
       printers.map(function (p) {
         var ended = p.finished + p.failed;
         return "<tr><td class='file'>" + esc(p.name) + "</td><td class='num'>" + p.started + "</td><td class='num'>" + p.finished + "</td>" +
                "<td class='num" + (p.failed ? " warn" : " muted") + "'>" + (p.failed || "\u2013") + "</td>" +
+               "<td class='num muted'>" + (p.not_printer || "\u2013") + "</td>" +
                "<td class='num'>" + (ended ? Math.round(100 * p.finished / ended) + "%" : "\u2013") + "</td></tr>";
       }).join("") + "</tbody></table>" : "";
     var filter = printers.length > 1 ? "<label class='small muted' style='display:block;margin-top:8px'>Show <select id='r-filter'>" +
@@ -1702,7 +1754,7 @@
       var time = String(r.when || "").split(" ").slice(2).join(" ");
       return head + "<div class='small' style='margin-top:6px'><div class='row spread' style='gap:8px'>" +
         "<span class='name clip' title='" + esc(r.item) + "'>" + esc(r.item) + "<span class='soft' style='font-weight:normal'>" + esc(count) + "</span></span>" +
-        "<span class='pill " + (tone[r.result] || "") + "'>" + esc(word[r.result] || r.result) + "</span></div>" +
+        "<span class='pill " + (tone[r.result] || "") + "'>" + esc(word[r.result] || r.result) + (REASON_WORD[r.reason] ? " \u00b7 " + REASON_WORD[r.reason] : "") + "</span></div>" +
         "<div class='soft'>" + esc(time) + " \u00b7 " + esc(r.printer) + (r.took ? " \u00b7 " + esc(r.took) : "") +
         (r.good == null ? "" : " \u00b7 " + esc(r.good) + " good") + "</div></div>";
     }).join("");

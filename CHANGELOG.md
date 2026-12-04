@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- **Why a print stopped.** The printer reports a failed print and a print you stopped by mistake the same way. Now, when the print on the bed was stopped or cancelled, **Bed cleared** asks why: **The print failed**, **My mistake** or **Other reason** (or leave it empty: not known). Only a failed print counts against the printer; an error the printer reports itself counts as failed without asking. It works for every print you clear, whoever started it.
+- **Failed prints per printer.** The Maintenance tab's Tasks table has a **Failed 30 d** column: failed prints of the last 30 days out of those that finished or failed, in amber from 10%. Each printer's maintenance window lists its last 30 days (finished, failed, my mistake, other reason, not known). Print history splits its "Not" column into **Failed** and **Not printer**, names the reason on each print and in the CSV copy.
+- **Maintenance history.** Each **Done** is kept with its date and the printer's print hours at the time. **History** in a printer's maintenance window lists them, newest first.
+
 ## 0.5.9
 
 - **Switch a maintenance task off.** Each task has a tick box under Edit. A task switched off never falls due and gives no reminder; it stays in the list, greyed out, so it can be switched back on. Switched back on, it counts from that moment.

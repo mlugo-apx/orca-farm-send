@@ -3530,6 +3530,21 @@ class RunLog:
         self._save()
         return True
 
+    def reason(self, printer_id, reason, filename=""):
+        """Why the newest run of this printer stopped (failed, operator, other or None), told at Bed cleared.
+        Only for a run that ended early and was this file: a print started elsewhere has no run here."""
+        with self._lock:
+            self._sync()
+            run = self._open_run(printer_id)
+            if run is None or run.get("result") not in ("cancelled", "stopped", "error") or "reason" in run:
+                return False
+            ours, theirs = os.path.basename(run.get("file") or ""), os.path.basename(filename or "")
+            if not ours or ours != theirs:
+                return False
+            run["reason"] = reason
+            self._save()
+            return True
+
 
 START_PENDING_S = 600      # a start sent to a printer blocks further starts there until it prints, or this long
 
@@ -3886,6 +3901,58 @@ def clean_tasks(tasks, old_tasks, hours_s, now=None, trust_ids=False):
                     "done_s": hours_s if fresh else old.get("done_s"), "done_at": now if fresh else old.get("done_at"),
                     "notified": None if fresh else old.get("notified"), "off": off})
     return out[:30]
+
+
+MAINT_HISTORY_MAX = 300       # maintenance done, kept per printer
+MAINT_OUTCOMES_MAX = 1000     # print endings (from Bed cleared), kept per printer
+STOP_REASONS = ("failed", "operator", "other")
+
+
+def maint_log_done(entry, task, now=None):
+    """Remember that a task was done: when, and at how many print hours."""
+    now = time.time() if now is None else now
+    hours = maint_hours_s(entry)
+    entry["history"] = (list(entry.get("history") or []) + [
+        {"task_id": task.get("id"), "name": task.get("name", ""), "at": now, "hours_s": hours}])[-MAINT_HISTORY_MAX:]
+
+
+def outcome_reason(result, reason):
+    """Why a print ended, as kept: a printer error is the printer's failure; a finished print has no reason; a
+    stop or cancel is what the user said at Bed cleared (failed, operator, other), else unknown (None)."""
+    if result == "finished":
+        return None
+    if result == "error":
+        return reason if reason in ("operator", "other") else "failed"
+    return reason if reason in STOP_REASONS else None
+
+
+def maint_log_outcome(entry, result, reason=None, filename="", now=None):
+    """Remember how the print taken off the bed ended. result: finished, cancelled, stopped, error or ""."""
+    now = time.time() if now is None else now
+    result = result if result in ("finished", "cancelled", "stopped", "error") else ""
+    entry["outcomes"] = (list(entry.get("outcomes") or []) + [
+        {"at": now, "result": result, "reason": outcome_reason(result, reason),
+         "file": os.path.basename(str(filename or ""))[:120]}])[-MAINT_OUTCOMES_MAX:]
+
+
+def outcome_stats(entry, now=None, days=30):
+    """Print endings of the last `days` days: finished, failed (counts against the printer), operator (the user's
+    mistake), other, unknown (stopped with no answer, or how it ended was not seen), and the failure rate:
+    failed out of finished + failed, None while nothing counts."""
+    now = time.time() if now is None else now
+    out = {"days": days, "finished": 0, "failed": 0, "operator": 0, "other": 0, "unknown": 0}
+    for row in entry.get("outcomes") or []:
+        if not isinstance(row, dict) or now - float(row.get("at") or 0) > days * 86400:
+            continue
+        if row.get("result") == "finished":
+            out["finished"] += 1
+        elif row.get("reason") in STOP_REASONS:
+            out[row["reason"]] += 1
+        else:
+            out["unknown"] += 1
+    counted = out["finished"] + out["failed"]
+    out["rate"] = (out["failed"] / float(counted)) if counted else None
+    return out
 
 
 class MaintenanceLog:

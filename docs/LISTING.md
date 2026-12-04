@@ -4,7 +4,7 @@
 |---|---|
 | File | `dist/farm_send_any.py` |
 | Name | Farm Send |
-| Version | 0.5.9 |
+| Version | 0.6.0 |
 | Type | Script |
 | Min. OrcaSlicer version | 2.5.0 (the only choice the form offers) |
 | Icon | `docs/icon.png` (square; the hub stores it at 320 x 320) |
@@ -31,6 +31,7 @@ Farm Send is a docked panel for small print farms. Slice a plate once per printe
 - Orders: enter a quantity and it is split evenly over the free printers, with a count of good parts.
 - Every plate of a multi-plate project is held after Slice all.
 - Print history: what was started on which printer and how it ended, with a CSV copy.
+- Maintenance reminders by print hours or days, with common tasks for each printer model, a Done history, and failed prints per printer (Bed cleared asks whether a stopped print failed or was stopped by mistake).
 - A debug log for trouble reports, off until you switch it on in Settings. Codes, addresses and file names are removed before anything is written.
 
 **What it reads and where it goes**

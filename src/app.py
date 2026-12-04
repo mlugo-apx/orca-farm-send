@@ -12,7 +12,7 @@ import uuid
 
 from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, MaintenanceLog, MAINTENANCE_FILE, maint_entry, maint_hours_s, maint_count,
-                  maint_task_state, clean_tasks, maint_catalog, can_start, job_filename, make_client, model_key, model_matches,
+                  maint_task_state, clean_tasks, maint_catalog, maint_log_done, maint_log_outcome, outcome_stats, outcome_reason, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_event, strip_model_suffix, validate_printer, part_name)
 # BUNDLE-STRIP-END
 
@@ -930,15 +930,16 @@ class FarmApp:
                          # Older entries kept OrcaSlicer's copy suffix ("part.stl_2"); shown clean.
                          "printer": run.get("printer", ""), "item": strip_model_suffix(run.get("item") or "") or part_name(run.get("file", "")),
                          "parts": run.get("kept") or run.get("parts"), "of": run.get("parts") if run.get("kept") else None,
-                         "result": run.get("result") or "open", "good": run.get("good"),
+                         "result": run.get("result") or "open", "good": run.get("good"), "reason": run.get("reason"),
                          "took": _short_duration(took) if took else "", "source": run.get("source", "")})
         for run in self.runs.runs:
-            row = totals.setdefault(run.get("printer") or "?", {"started": 0, "finished": 0, "failed": 0})
+            row = totals.setdefault(run.get("printer") or "?", {"started": 0, "finished": 0, "failed": 0, "not_printer": 0})
             row["started"] += 1
             if run.get("result") == "finished":
                 row["finished"] += 1
             elif run.get("result") in ("cancelled", "error", "stopped"):
-                row["failed"] += 1
+                # Stopped by the user's own mistake or for another reason (told at Bed cleared): not the printer's.
+                row["not_printer" if run.get("reason") in ("operator", "other") else "failed"] += 1
         self.post({"command": "runs", "runs": rows, "total": len(self.runs.runs),
                    "printers": [dict(name=name, **row) for name, row in sorted(totals.items())]})
 
@@ -953,7 +954,9 @@ class FarmApp:
             if self.store.get(printer_id) is None:
                 return
             self.beds.set(printer_id, False)
-            job = (self.status.get(printer_id) or {}).get("last_job")
+            before = self.status.get(printer_id) or {}
+            ended, ended_file = before.get("ended") or "", before.get("last_job_file") or before.get("filename") or ""
+            job = before.get("last_job")
             if job:
                 self.bed_jobs.set(printer_id, job)
             else:
@@ -972,6 +975,19 @@ class FarmApp:
         self._save_notices()          # also when this window had no note: another window may have saved one
         if status is not None:
             self.post({"command": "status", "id": printer_id, "status": status})
+        # How that print ended, and for a stop why (the user's answer): the printer's print results.
+        reason = message.get("reason")
+        printer = self.store.get(printer_id) or {}
+
+        def note(entry):
+            entry = entry or maint_entry(printer.get("kind"), model=printer.get("model") or "")
+            maint_log_outcome(entry, ended, reason, ended_file)
+            return entry
+        noted = self.maint.change(printer_id, note)
+        if ended in ("cancelled", "stopped", "error"):
+            self.runs.reason(printer_id, outcome_reason(ended, reason), ended_file)
+        if noted is not None:
+            self.post({"command": "maintenance", "id": printer_id, "maintenance": self._maint_view(printer, noted)})
         if message.get("good") is not None:
             # This bed held a plate of an order: how many came out good. Counted after the bed is cleared (a
             # count that fails never keeps a bed from being cleared) and outside self.lock, since it waits
@@ -2070,7 +2086,11 @@ class FarmApp:
                 "read_at": entry.get("read_at"), "error": self._maint_error.get(printer["id"], ""),
                 "catalog": maint_catalog(kind, printer.get("model") or ""),
                 "own_runs": kind not in (KIND_CC2, KIND_MOONRAKER) or (kind == KIND_MOONRAKER and entry.get("mode") != "printer"),
-                "tasks": tasks, "due": sum(1 for t in tasks if t["due"]), "soon": sum(1 for t in tasks if t["soon"])}
+                "tasks": tasks, "due": sum(1 for t in tasks if t["due"]), "soon": sum(1 for t in tasks if t["soon"]),
+                "history": [{"name": row.get("name", ""), "at": row.get("at"),
+                             "hours": None if row.get("hours_s") is None else float(row["hours_s"]) / 3600.0}
+                            for row in (entry.get("history") or [])[-50:]][::-1],
+                "results": outcome_stats(entry)}
 
     def _maint_views(self):
         return {printer["id"]: self._maint_view(printer) for printer in self.store.printers}
@@ -2137,6 +2157,7 @@ class FarmApp:
             for task in entry.get("tasks") or []:
                 if task.get("id") == task_id:
                     task.update(done_s=hours, done_at=now, notified=None)
+                    maint_log_done(entry, task, now)
             return entry
         if self.maint.change(printer["id"], update) is None:
             self._notify("error", "Farm Send: could not save that the task was done")

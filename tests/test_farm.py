@@ -1482,7 +1482,7 @@ class LibraryTests(unittest.TestCase):
         shown = [post for post in self.posts if post.get("command") == "runs"][-1]
         self.assertEqual(shown["runs"][0]["result"], "finished")
         self.assertEqual(shown["runs"][0]["good"], 22)
-        self.assertEqual(shown["printers"], [{"name": "U1 #1", "started": 1, "finished": 1, "failed": 0}])
+        self.assertEqual(shown["printers"], [{"name": "U1 #1", "started": 1, "finished": 1, "failed": 0, "not_printer": 0}])
 
     def test_run_log_names_a_plate_sent_straight_from_a_slice_and_bed_cleared_drops_the_note(self):
         path = write(self.tmp.name, ".1.0.gcode", U1_GCODE)
@@ -3511,6 +3511,67 @@ class MaintenanceTests(unittest.TestCase):
         self.assertIsNotNone(self.app.maint.get(self.p_u1["id"]))
         self.app.handle({"command": "delete_printer", "id": self.p_u1["id"]})
         self.assertIsNone(self.app.maint.get(self.p_u1["id"]))
+
+    def test_done_is_kept_in_the_history_with_date_and_print_hours(self):
+        """0.6.0: each Done is listed (what, when, at how many print hours), newest first."""
+        self.read(self.p_u1)
+        task = self.app._maint_view(self.p_u1)["tasks"][0]
+        self.app.handle({"command": "maint_done", "printer_id": self.p_u1["id"], "task_id": task["id"]})
+        self.app.handle({"command": "maint_done", "printer_id": self.p_u1["id"], "task_id": "no-such-task"})
+        view = self.app._maint_view(self.p_u1)
+        self.assertEqual(len(view["history"]), 1)                    # an unknown task leaves nothing
+        self.assertEqual(view["history"][0]["name"], task["name"])
+        self.assertAlmostEqual(view["history"][0]["hours"], view["hours"])
+        self.assertLess(abs(view["history"][0]["at"] - time.time()), 60)
+        entry = self.app.maint.get(self.p_u1["id"])
+        for _ in range(core.MAINT_HISTORY_MAX + 5):
+            core.maint_log_done(entry, {"id": "t1", "name": "x"})
+        self.assertEqual(len(entry["history"]), core.MAINT_HISTORY_MAX)
+
+    def clear_bed(self, printer, ended, reason=None, file="part.gcode"):
+        with self.app.lock:
+            self.app.status[printer["id"]] = {"state": "idle", "needs_clearing": True, "ended": ended, "last_job_file": file}
+        message = {"command": "bed_cleared", "id": printer["id"]}
+        if reason is not None:
+            message["reason"] = reason
+        self.app.handle(message)
+        return self.app._maint_view(printer)["results"]
+
+    def test_a_stop_counts_against_the_printer_only_when_the_user_says_it_failed(self):
+        """0.6.0: the printer reports a failed print and a stop by mistake the same way; Bed cleared asks."""
+        p = self.p_cc2
+        self.clear_bed(p, "finished")
+        self.clear_bed(p, "finished", reason="failed")                # a finished print never has a reason
+        self.clear_bed(p, "cancelled", reason="failed")
+        self.clear_bed(p, "stopped", reason="operator")
+        self.clear_bed(p, "cancelled", reason="other")
+        self.clear_bed(p, "cancelled")                                 # not answered: not known
+        self.clear_bed(p, "cancelled", reason="forged")                # junk from the panel: not known
+        self.clear_bed(p, "error")                                     # the printer's own error: failed
+        r = self.clear_bed(p, "")                                      # how it ended was not seen
+        self.assertEqual({k: r[k] for k in ("finished", "failed", "operator", "other", "unknown")},
+                         {"finished": 2, "failed": 2, "operator": 1, "other": 1, "unknown": 3})
+        self.assertAlmostEqual(r["rate"], 0.5)
+        self.assertEqual(self.app.maint.get(p["id"])["outcomes"][1]["reason"], None)
+        # older than 30 days: no longer in the figures
+        old = core.outcome_stats(self.app.maint.get(p["id"]), now=time.time() + 31 * 86400)
+        self.assertEqual(old["finished"] + old["failed"] + old["unknown"], 0)
+        self.assertIsNone(old["rate"])
+
+    def test_the_reason_reaches_the_print_history_only_for_the_same_file(self):
+        p = self.p_u1
+        run_id = self.app.runs.start(p, "clip.gcode", item="clip")
+        self.app.runs.end(p["id"], "cancelled", "clip.gcode")
+        self.clear_bed(p, "cancelled", reason="operator", file="other.gcode")   # a print started at the printer
+        self.assertNotIn("reason", self.app.runs.runs[-1])
+        self.clear_bed(p, "cancelled", reason="operator", file="/usr/data/gcodes/clip.gcode")
+        self.assertEqual(self.app.runs.runs[-1]["reason"], "operator")
+        self.clear_bed(p, "cancelled", reason="failed", file="clip.gcode")     # told once: not changed later
+        self.assertEqual(self.app.runs.runs[-1]["reason"], "operator")
+        self.app.handle({"command": "runs"})
+        totals = [x for x in self.posts if x.get("command") == "runs"][-1]["printers"][0]
+        self.assertEqual((totals["failed"], totals["not_printer"]), (0, 1))
+        self.assertEqual(self.app.runs.runs[-1]["id"], run_id)
 
 
 if __name__ == "__main__":
