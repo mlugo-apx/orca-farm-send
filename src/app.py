@@ -1174,6 +1174,12 @@ class FarmApp:
         """Send to each listed printer the plate that was sliced for its type."""
         start = bool(message.get("start"))
         options = message.get("options") or {}
+        # roll: print a one-filament plate from this roll of a Centauri Carbon 2 instead of the one it was
+        # sliced for (the library send's picker, offered on the card's own dialog since 0.6.1).
+        try:
+            roll = int(message.get("roll") or 0) or None
+        except (TypeError, ValueError):
+            roll = None
         work = []
         with self.lock:
             names = {}
@@ -1200,7 +1206,22 @@ class FarmApp:
                 if wrong:
                     self._set_send(printer_id, False, "Blocked: %s." % wrong, ok=False)
                     continue
-                if start:
+                mine = dict(options)
+                moved = bool(start and roll and printer.get("kind") == KIND_CC2)
+                if moved:
+                    # The same rules as the library send: one filament only, the material is checked in the
+                    # roll picked, and the color is not (picking the roll is the choice of color).
+                    used = job["meta"].get("filaments") or []
+                    tools = (self.status.get(printer_id) or {}).get("tools") or []
+                    if len(used) != 1:
+                        problem = "only a one-filament plate can be moved to another roll"
+                    else:
+                        mine["toolhead_map"] = {used[0]["slot"]: roll}
+                        problem = toolhead_problem(tools, roll, used[0].get("type"), used[0].get("preset")).replace("toolhead", "roll")
+                    if problem:
+                        self._set_send(printer_id, False, "Not started: %s. Pick another roll, or use Upload only." % problem, ok=False)
+                        continue
+                elif start:
                     # The same check a library send makes: a plate sliced for one material must not start
                     # on a printer that reports another loaded where the plate prints from (2026-11-29: PLA
                     # clips started on two CC2s holding PETG). Upload only stays possible.
@@ -1240,9 +1261,9 @@ class FarmApp:
                 unfit = "" if start else self._loaded_problem(printer, job)
                 work.append((dict(printer), {"path": job["path"], "name": names[job["id"]], "unfit": unfit,
                                              "item": self._job_base_name(job),
-                                             "slots": [f.get("slot") for f in job["meta"].get("filaments") or []]}))
-        for printer, snapshot in work:
-            self._spawn(self._send_worker, printer, snapshot, start, options)
+                                             "slots": [f.get("slot") for f in job["meta"].get("filaments") or []]}, mine))
+        for printer, snapshot, mine in work:
+            self._spawn(self._send_worker, printer, snapshot, start, mine)
 
     def _set_send(self, printer_id, active, text, percent=None, ok=None, started=False, file="", warn=False):
         entry = {"active": active, "text": text, "percent": percent, "ok": ok, "started": started, "file": file,

@@ -1238,6 +1238,34 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"], [{"t": 1, "canvas_id": 0, "tray_id": 2}])
         self.assertIn("from roll 3", result["text"])
 
+    def _card_send(self, printer, **extra):
+        self.app.handle(dict({"command": "send", "printer_ids": [printer["id"]], "start": True, "options": {}}, **extra))
+        self.assertTrue(wait_for(lambda: not self.app.sends.get(printer["id"], {"active": True})["active"]))
+        return self.app.sends[printer["id"]]
+
+    def test_cc2_card_send_prints_from_the_roll_picked_in_the_dialog(self):
+        # 2026-12-05: the card's Upload and print offers Print from roll too, not only the library send.
+        path = write(self.tmp.name, ".1.0.gcode", CC2_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"] or self.app.jobs[0]["error"]))
+        self.cc2.rolls[2] = ("#F88D36", "PETG")              # roll 3 holds another color: picking it is the choice
+        self._status(self.p_cc2)
+        result = self._card_send(self.p_cc2, roll=3)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"], [{"t": 1, "canvas_id": 0, "tray_id": 2}])
+        self.assertIn("from roll 3", result["text"])
+
+    def test_cc2_card_send_refuses_a_picked_roll_of_another_material(self):
+        path = write(self.tmp.name, ".1.0.gcode", CC2_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"] or self.app.jobs[0]["error"]))
+        self.cc2.rolls[2] = ("#FFFFFF", "PLA")
+        self._status(self.p_cc2)
+        result = self._card_send(self.p_cc2, roll=3)
+        self.assertFalse(result["ok"])
+        self.assertIn("roll 3", result["text"])
+        self.assertEqual(self.cc2.started, [])
+
     def test_cc2_refuses_a_kept_plate_in_another_color_until_confirmed(self):
         # 2026-12-01: CC2 roll colors are compared too, with the same confirm as a Snapmaker.
         self.assertTrue(self._slice_and_save(gcode=CC2_GCODE)["ok"])

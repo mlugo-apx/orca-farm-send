@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+- **Print from roll on the card.** A printer card's **Upload and print** dialog now offers **Print from roll** for a one-filament plate on a Centauri Carbon 2, as the Library send already did. The printer switches to the roll picked before the first layer. The material in that roll is checked; its color is not, because picking the roll is picking the color.
+
 ## 0.6.0
 
 - **Why a print stopped.** The printer reports a failed print and a print you stopped by mistake the same way. Now, when the print on the bed was stopped or cancelled, **Bed cleared** asks why: **The print failed**, **My mistake** or **Other reason** (or leave it empty: not known). Only a failed print counts against the printer; an error the printer reports itself counts as failed without asking. It works for every print you clear, whoever started it.

@@ -361,9 +361,22 @@
     return "";
   }
 
-  function confirmSend(printers, start) {
+  function confirmSend(printers, start, roll) {
     // Group the printers by the plate each one will receive: one plate per printer type.
     var groups = [], seen = {};
+    roll = roll || 0;
+    // A one-filament plate on a Centauri Carbon 2 can print from another roll (Print from roll below).
+    // The plate as that printer will print it: the same plate with its one filament moved to the roll.
+    function movable(p, job) { return p.kind === "elegoo_cc2" && (job.filaments || []).length === 1; }
+    function asPrinted(p, job) {
+      if (!roll || !movable(p, job) || job.filaments[0].slot === roll) return job;
+      var copy = {}, filament = {}, k;
+      for (k in job) copy[k] = job[k];
+      for (k in job.filaments[0]) filament[k] = job.filaments[0][k];
+      filament.slot = roll;
+      copy.filaments = [filament];
+      return copy;
+    }
     printers.forEach(function (p) {
       var job = jobOf(p);
       if (!job) return;
@@ -382,9 +395,11 @@
       g.printers.forEach(function (p) {
         if (!((state.status[p.id] || {}).tools || []).length) warnings.push(esc(p.name) + ": can't see what is loaded, so the material is not checked.");
         if (!g.job.nozzle || !p.nozzle) warnings.push(esc(p.name) + ": the nozzle size of " + (g.job.nozzle ? "the printer" : "the plate") + " is unknown, so it is not checked.");
-        var problem = materialProblem(p, g.job);
+        var printed = asPrinted(p, g.job), moved = printed !== g.job;
+        var problem = materialProblem(p, printed);
         if (!problem) {
-          var off = colorProblem(p, g.job);
+          // A roll picked by hand is the choice of color, so only the material is checked there.
+          var off = moved ? "" : colorProblem(p, printed);
           if (off) { wrongColor++; colorLines.push(esc(p.name) + ": " + off); }
           return;
         }
@@ -409,7 +424,7 @@
             return "<span class='chip small' title='" + esc(p.address) + "'>" + esc(p.name) + "</span>";
           }).join("") + "</div>" +
           g.printers.map(function (p) {
-            var note = loadedNote(p, g.job);
+            var note = loadedNote(p, asPrinted(p, g.job));
             // The printer's name in front only when several are listed.
             return note ? "<div class='small'>" + (total > 1 ? esc(p.name) + ": " : "") + note.replace(/^<div class='small'>|<\/div>$/g, "") + "</div>" : "";
           }).join("") +
@@ -418,9 +433,23 @@
       (total > 1 ? "<div class='small soft' style='margin-top:6px'>" + total + " printer" + (total === 1 ? "" : "s") +
         (grams ? " \u00b7 " + grams.toFixed(2) + " g of filament" : "") + "</div>" : "");
     var options = "";
+    // Print from roll: offered when a Centauri Carbon 2 gets a one-filament plate. Changing it redraws the dialog,
+    // so the checks above follow the roll picked.
+    var rollJob = null;
+    if (start) groups.forEach(function (g) {
+      g.printers.forEach(function (p) { if (!rollJob && movable(p, g.job)) rollJob = g.job; });
+    });
+    if (rollJob) {
+      var sliced = rollJob.filaments[0].slot;
+      options += "<label class='field' style='margin-top:8px'>Print from roll (Centauri Carbon 2)<select id='c-roll'>" +
+        [1, 2, 3, 4].map(function (n) {
+          return "<option value='" + (n === sliced ? "" : n) + "'" + ((roll ? roll === n : n === sliced) ? " selected" : "") + ">Roll " + n +
+                 (n === sliced ? " \u2014 as sliced" : "") + "</option>";
+        }).join("") + "</select></label><p class='small muted' style='margin:4px 0 0'>The color is whatever that roll holds. Material and temperatures stay as sliced.</p>";
+    }
     if (start) {
       var anyU1 = printers.some(function (p) { return p.kind === "moonraker"; });
-      options = "<div class='check' style='margin-top:8px'><input type='checkbox' id='opt-level' checked><label for='opt-level'>Bed leveling before print</label></div>" +
+      options += "<div class='check' style='margin-top:8px'><input type='checkbox' id='opt-level' checked><label for='opt-level'>Bed leveling before print</label></div>" +
                 (anyU1 ? "<div class='check'><input type='checkbox' id='opt-flow'><label for='opt-flow'>Flow calibration (Snapmaker)</label></div>" : "") +
                 "<div class='check'><input type='checkbox' id='opt-lapse'><label for='opt-lapse'>Time-lapse</label></div>";
     }
@@ -442,7 +471,8 @@
                       flow_calibrate: $("opt-flow") ? $("opt-flow").checked : false,
                       timelapse: $("opt-lapse") ? $("opt-lapse").checked : false,
                       any_color: !!($("opt-anycolor") && $("opt-anycolor").checked) };
-      send("send", { printer_ids: printers.map(function (p) { return p.id; }), start: startIt, options: options });
+      send("send", { printer_ids: printers.map(function (p) { return p.id; }), start: startIt, options: options,
+                     roll: startIt && roll ? roll : null });
       // The send is on its way: unselect those printers so the next slice does not find them still picked.
       printers.forEach(function (p) { delete selected[p.id]; });
       hideDialog();
@@ -450,6 +480,7 @@
     }
     if ($("dlg-ok")) $("dlg-ok").onclick = function () { go(start); };
     if ($("dlg-upload")) $("dlg-upload").onclick = function () { go(false); };
+    if ($("c-roll")) $("c-roll").onchange = function () { confirmSend(printers, start, parseInt(this.value, 10) || 0); };
     if ($("opt-anycolor") && $("dlg-ok")) {
       $("dlg-ok").disabled = true;
       $("dlg-ok").title = "Confirm the loaded color first";
