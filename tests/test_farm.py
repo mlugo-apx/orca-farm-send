@@ -3602,5 +3602,135 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(self.app.runs.runs[-1]["id"], run_id)
 
 
+def panel_html():
+    """The panel exactly as OrcaSlicer gets it: from the bundle when testing the bundle, else the source file."""
+    html = getattr(core, "PANEL_HTML", "")
+    if not html:
+        with open(os.path.join(HERE, "..", "src", "panel.html")) as handle:
+            html = handle.read()
+    return html
+
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:          # the panel tests need Playwright with Chromium; install.sh insists on them
+    sync_playwright = None
+
+
+@unittest.skipIf(sync_playwright is None and not os.environ.get("FARM_SEND_REQUIRE_PANEL"),
+                 "Playwright is not installed: the panel dialogs are not checked")
+class PanelDialogTests(unittest.TestCase):
+    """The panel's own JavaScript, run in Chromium against the real plugin's state with fake printers.
+
+    The Python tests check what the printer is told; these check that the dialogs offer the choices
+    and pass them on. 2026-12-05: 0.6.1's roll picker was built, then wiped by a later `options =`
+    in the same dialog, and only a look in Orca showed it."""
+
+    @classmethod
+    def setUpClass(cls):
+        if sync_playwright is None:
+            raise AssertionError("FARM_SEND_REQUIRE_PANEL is set but Playwright is not installed")
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(); self.addCleanup(self.folder.cleanup)
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.u1, self.cc2 = FakeMoonraker(snapmaker=True), FakeCC2()
+        for fake in (self.u1, self.cc2):
+            self.addCleanup(fake.close)
+        self.posts = []
+        self.app = FarmApp(self.folder.name, self.posts.append, default_name=lambda: "rail clip.stl")
+        self.p_u1 = self.app.store.upsert({"name": "U1 #1", "kind": core.KIND_MOONRAKER, "address": self.u1.address,
+                                           "model": "Snapmaker U1", "nozzle": 0.4})
+        self.p_cc2 = self.app.store.upsert({"name": "CC1", "kind": core.KIND_CC2, "address": self.cc2.address,
+                                            "model": "Centauri Carbon 2", "access_code": "abc123", "mqtt_port": self.cc2.mqtt_port})
+        self.page = self.browser.new_page()
+        self.addCleanup(self.page.close)
+        self.errors = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        # Orca's bridge: what the panel posts is kept, and the test hands it the plugin's messages.
+        self.page.evaluate("window.__sent = []; window.orca = { postMessage: function (m) { window.__sent.push(m); },"
+                                  " onMessage: function (cb) { window.__recv = cb; } }; 0")
+        self.page.set_content("<!doctype html><html><body>" + panel_html() + "</body></html>")
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [], "the panel threw")
+
+    def _slice(self, gcode):
+        path = write(self.tmp.name, ".1.0.gcode", gcode)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        job = self.app.jobs[-1]
+        self.assertTrue(wait_for(lambda: job["ready"] or job["error"]))
+        return job
+
+    def _poll(self, printer):
+        seen = lambda: len([post for post in self.posts if post.get("command") == "status" and post.get("id") == printer["id"]])
+        before = seen()
+        self.app.poll(force=True, only=printer["id"])
+        self.assertTrue(wait_for(lambda: seen() > before))
+
+    def _show_state(self):
+        self.page.evaluate("s => window.__recv(s)", json.loads(json.dumps(self.app.snapshot())))
+
+    def _sent(self, command):
+        return [m for m in self.page.evaluate("window.__sent") if m.get("command") == command]
+
+    def test_cc2_card_dialog_offers_the_roll_and_sends_the_one_picked(self):
+        self._slice(CC2_GCODE)                         # one filament: slot 2
+        self._poll(self.p_cc2)
+        self._show_state()
+        self.page.click("[data-start='%s']" % self.p_cc2["id"])
+        # Both the roll picker and the start options: the 0.6.1 bug kept only the options.
+        self.assertEqual(self.page.locator("#dialog #c-roll").count(), 1)
+        self.assertEqual(self.page.locator("#dialog #opt-level").count(), 1)
+        self.assertEqual(self.page.input_value("#c-roll"), "")            # as sliced, preselected
+        self.page.select_option("#c-roll", "3")
+        self.assertEqual(self.page.input_value("#c-roll"), "3")           # kept through the redraw
+        self.assertEqual(self.page.locator("#dialog #opt-level").count(), 1)
+        self.page.click("#dlg-ok")
+        (message,) = self._sent("send")
+        self.assertEqual((message["roll"], message["start"], message["printer_ids"]), (3, True, [self.p_cc2["id"]]))
+        # The message as the panel sent it starts the print from roll 3.
+        self.app.handle(message)
+        self.assertTrue(wait_for(lambda: not self.app.sends.get(self.p_cc2["id"], {"active": True})["active"]))
+        self.assertTrue(self.app.sends[self.p_cc2["id"]]["ok"], self.app.sends[self.p_cc2["id"]])
+        self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"], [{"t": 1, "canvas_id": 0, "tray_id": 2}])
+
+    def test_upload_only_and_snapmaker_dialogs_offer_no_roll(self):
+        self._slice(CC2_GCODE)
+        self._slice(U1_GCODE)
+        self._poll(self.p_cc2); self._poll(self.p_u1)
+        self._show_state()
+        self.page.click("[data-upload='%s']" % self.p_cc2["id"])           # upload only: nothing starts, no roll
+        self.assertEqual(self.page.locator("#dialog #c-roll").count(), 0)
+        self.page.click("#dlg-cancel")
+        self.page.click("[data-start='%s']" % self.p_u1["id"])
+        self.assertEqual(self.page.locator("#dialog #c-roll").count(), 0)
+        self.assertEqual(self.page.locator("#dialog #opt-flow").count(), 1)
+        self.page.click("#dlg-ok")
+        (message,) = self._sent("send")
+        self.assertIsNone(message.get("roll"))
+
+    def test_library_dialog_offers_the_roll_and_sends_the_one_picked(self):
+        job = self._slice(CC2_GCODE)
+        self.app.handle({"command": "library_save", "job_id": job["id"], "item": "Rail clip", "parts": 4})
+        self._poll(self.p_cc2)
+        self._show_state()
+        self.page.click("[data-view='library']")
+        (entry,) = self.app.library()
+        self.page.click("[data-lib-send='%s']" % entry["id"])
+        self.assertEqual(self.page.locator("#dialog #l-roll").count(), 1)
+        self.page.select_option("#l-roll", "3")
+        self.page.click("#dlg-ok")
+        (message,) = self._sent("library_send")
+        self.assertEqual((message["roll"], message["id"]), (3, entry["id"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -7,7 +7,8 @@ python3 build.py
 # The bundle is what OrcaSlicer runs, so it must pass the tests itself before it is installed.
 # One run, with its full output kept: a failure that does not repeat can still be read afterwards.
 LOG="$(pwd)/dist/last-test-run.log"
-if FARM_SEND_BUNDLE="$(pwd)/dist/farm_send/farm_send.py" python3 tests/test_farm.py > "$LOG" 2>&1; then
+# FARM_SEND_REQUIRE_PANEL: the panel dialog tests (Playwright + Chromium) must run, never be skipped.
+if FARM_SEND_REQUIRE_PANEL=1 FARM_SEND_BUNDLE="$(pwd)/dist/farm_send/farm_send.py" python3 tests/test_farm.py > "$LOG" 2>&1; then
   tail -3 "$LOG"
 else
   grep -E "^(FAIL|ERROR):" "$LOG" || true
