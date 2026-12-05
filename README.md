@@ -168,7 +168,7 @@ Nothing is sent anywhere: you copy it yourself. Read it before you post it.
 ## Install
 
 1. Install it one of two ways (only one copy can be active, see the note below):
-   - **From OrcaSlicer's Plugin Hub** (needs a free Orca Cloud account): ☰ menu (next to File) > **Plugins** > **Install plugin**. OrcaSlicer opens the Plugin Hub in your browser; search **farm**, open **Farm Send** and subscribe.
+   - **From OrcaSlicer's Plugin Hub** (needs a free Orca Cloud account): ☰ menu (next to File) > **Plugins** > **Install plugin**. OrcaSlicer opens the Plugin Hub in your browser; search **farm send** and subscribe to the one result.
    - **From a file** (no account): download `farm_send_any.py` from the [latest release](https://github.com/mlugo-apx/orca-farm-send/releases/latest). In OrcaSlicer: ☰ menu > **Plugins** > the small arrow beside **Install plugin** > **Install local plugin**, then pick the file.
 2. Tick **Activate**. OrcaSlicer asks once for: read access to its own temp G-code folder, permission to start threads, and network access to each saved printer address. Answering No stops the plugin from loading.
 3. Expand the row and click the run arrow. The panel docks to the right of the 3D view.
