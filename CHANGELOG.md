@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3
+
+- **Snapmaker progress matches the printer's screen.** A Snapmaker card showed 1% as soon as a print was sent, while the printer still said 0%: Farm Send used the share of the file the printer had read, and the file's start is read before heating. It now shows the slicer's progress the printer's screen shows, and works out the time left from it. A printer that does not report it keeps the old figure. Centauri Carbon cards already showed the printer's own figure.
+
 ## 0.6.2
 
 - **Print from roll for every color.** On a Centauri Carbon 2, the send dialog (card or Library) now has one roll choice per color of the plate, so a black and white plate sliced for rolls 1 and 2 can print from rolls 3 and 4, or any other combination. Several colors can share a roll, so a plate with more colors than the printer has rolls can print: each color numbered past the last roll needs a roll picked. The roll list comes from the rolls the printer reports. The material is checked in every roll used; the color only for colors left as sliced.

@@ -2631,7 +2631,7 @@ def count_objects(path):
 
 
 def moonraker_remaining(progress, elapsed, estimated_time=None):
-    """Seconds left. progress is 0..1 of the file, elapsed is Klipper's print_duration.
+    """Seconds left. progress is 0..1 of the print, elapsed is Klipper's print_duration.
 
     With the slicer's estimate: the unprinted share of it. Without: extrapolate from elapsed
     time, but only once enough has printed, because print_duration also counts heating and bed
@@ -2672,8 +2672,13 @@ def normalize_moonraker_status(status, klippy_info=None, estimated_time=None):
     out["tools"] = _moonraker_tools(status.get("print_task_config"))
     out["has_print_options"] = isinstance(status.get("print_task_config"), dict)
     if state in ("printing", "paused"):
-        progress = sdcard.get("progress")
-        if isinstance(progress, (int, float)):
+        # The slicer's own progress (M73, which Klipper reports as display_status and the printer's screen
+        # shows) before the share of the file read: the file's header and start G-code are read before
+        # heating, so the file share reads about 1% while the screen still says 0%.
+        progress = (status.get("display_status") or {}).get("progress")
+        if not isinstance(progress, (int, float)) or isinstance(progress, bool):
+            progress = sdcard.get("progress")
+        if isinstance(progress, (int, float)) and not isinstance(progress, bool):
             out["progress"] = max(0.0, min(100.0, float(progress) * 100.0))
             progress = max(0.0, min(1.0, float(progress)))
             out["remaining_s"] = moonraker_remaining(progress, stats.get("print_duration"), estimated_time)

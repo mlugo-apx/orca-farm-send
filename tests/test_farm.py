@@ -784,6 +784,16 @@ class MoonrakerTests(unittest.TestCase):
         self.assertEqual((status["state"], round(status["progress"])), ("printing", 25))
         self.assertEqual(status["remaining_s"], 1800)
 
+    def test_progress_is_the_slicers_figure_the_screen_shows_not_the_share_of_file_read(self):
+        # Heating: the header and start G-code are read (the fake's file share is 25%), the slicer's M73 is still 0.
+        self.fake.state, self.fake.estimated_time, self.fake.display_progress = "printing", 4000, 0.0
+        core._MOONRAKER_ESTIMATES.clear()
+        status = self.client.status()
+        self.assertEqual((status["progress"], status["remaining_s"]), (0.0, 4000))
+        self.fake.display_progress = 0.4
+        status = self.client.status()
+        self.assertEqual((round(status["progress"]), status["remaining_s"]), (40, 2400))
+
     def test_time_left_uses_the_slicer_estimate(self):
         self.fake.state, self.fake.estimated_time = "printing", 4000
         core._MOONRAKER_ESTIMATES.clear()

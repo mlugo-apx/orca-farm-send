@@ -26,6 +26,7 @@ class FakeMoonraker:
         self.nozzle = 0.4               # extruder nozzle_diameter in the printer's config
         self.drop_start_reply = False   # start the print, then lose the answer (connection closed)
         self.extruded = None            # print_stats filament_used to report (mm); None = not reported
+        self.display_progress = None    # display_status progress (the slicer's M73), 0..1; None = not reported
         self.exception = {}             # print_stats exception: why a Snapmaker paused, {} when it did not say
         self.print_seconds = 1000 * 3600.0   # lifetime print time in Moonraker's job totals
         outer = self
@@ -117,6 +118,7 @@ class FakeMoonraker:
                         "print_stats": dict({"state": outer.state, "filename": (outer.started[-1] if outer.started else "busy.gcode") if printing else "", "print_duration": 600},
                                             **({"filament_used": outer.extruded} if outer.extruded is not None else {}), exception=outer.exception),
                         "virtual_sdcard": {"progress": 0.25 if printing else 0},
+                        **({"display_status": {"progress": outer.display_progress}} if outer.display_progress is not None else {}),
                         "heater_bed": {"temperature": 60.0, "target": 60.0},
                         "extruder": {"temperature": 25.0, "target": 0.0},
                         "extruder1": {"temperature": 220.0, "target": 220.0},
