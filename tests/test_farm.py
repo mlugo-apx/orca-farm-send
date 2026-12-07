@@ -44,6 +44,12 @@ U1_GCODE = "; HEADER_BLOCK_START\n; total layer number: 12\n; filament used [g] 
            "; filament_type = PETG;PETG\n; post_process = \n; printer_model = Snapmaker U1\n" \
            "; printer_settings_id = Snapmaker U1 (0.4 nozzle) - #1\n; CONFIG_BLOCK_END\n"
 CC2_GCODE = U1_GCODE.replace("Snapmaker U1 (0.4 nozzle) - #1", "CC1").replace("printer_model = Snapmaker U1", "printer_model = Elegoo Centauri Carbon 2")
+U1_TWO_GCODE = U1_GCODE.replace("filament used [g] = 0.00, 3.50", "filament used [g] = 1.20, 3.50")     # black and white
+CC2_TWO_GCODE = CC2_GCODE.replace("filament used [g] = 0.00, 3.50", "filament used [g] = 1.20, 3.50")   # black and white
+CC2_FIVE_GCODE = CC2_GCODE.replace("filament used [g] = 0.00, 3.50", "filament used [g] = 1.00, 1.00, 1.00, 1.00, 1.00").replace(
+    "filament_colour = #000000;#FFFFFF", "filament_colour = #000000;#FFFFFF;#898989;#F88D36;#000000").replace(
+    "filament_settings_id = \"PETG Black\";\"PETG White\"", "filament_settings_id = \"PETG Black\";\"PETG White\";\"PETG Black\";\"PETG White\";\"PETG Black\"").replace(
+    "filament_type = PETG;PETG", "filament_type = PETG;PETG;PETG;PETG;PETG")
 CC1_GCODE = U1_GCODE.replace("Snapmaker U1 (0.4 nozzle) - #1", "Elegoo Centauri Carbon 0.4 nozzle").replace(
     "printer_model = Snapmaker U1", "printer_model = Elegoo Centauri Carbon").replace("; CONFIG_BLOCK_END", "; curr_bed_type = Cool Plate\n; CONFIG_BLOCK_END")
 
@@ -1255,6 +1261,50 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"], [{"t": 1, "canvas_id": 0, "tray_id": 2}])
         self.assertIn("from roll 3", result["text"])
 
+    def test_cc2_card_send_moves_every_color_and_lets_colors_share_a_roll(self):
+        path = write(self.tmp.name, ".1.0.gcode", CC2_TWO_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"] or self.app.jobs[0]["error"]))
+        self._status(self.p_cc2)
+        result = self._card_send(self.p_cc2, rolls={"1": 3, "2": 4})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"],
+                         [{"t": 0, "canvas_id": 0, "tray_id": 2}, {"t": 1, "canvas_id": 0, "tray_id": 3}])
+
+    def test_cc2_card_send_lets_two_colors_share_a_roll(self):
+        path = write(self.tmp.name, ".1.0.gcode", CC2_TWO_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"] or self.app.jobs[0]["error"]))
+        self._status(self.p_cc2)
+        result = self._card_send(self.p_cc2, rolls={"2": 1})                  # both colors from roll 1
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"],
+                         [{"t": 0, "canvas_id": 0, "tray_id": 0}, {"t": 1, "canvas_id": 0, "tray_id": 0}])
+
+    def test_cc2_color_check_stays_on_the_colors_left_as_sliced(self):
+        path = write(self.tmp.name, ".1.0.gcode", CC2_TWO_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"] or self.app.jobs[0]["error"]))
+        self.cc2.rolls[0] = ("#F88D36", "PETG")                               # roll 1: orange where black was sliced
+        self._status(self.p_cc2)
+        result = self._card_send(self.p_cc2, rolls={"2": 4})                  # filament 1 still as sliced
+        self.assertIn("roll 1 holds a different color", result["text"])
+        self.assertEqual(self.cc2.started, [])
+        result = self._card_send(self.p_cc2, rolls={"1": 3, "2": 4})          # both moved: no color check
+        self.assertTrue(result["ok"], result)
+
+    def test_cc2_refuses_a_color_numbered_past_its_rolls_until_one_is_picked(self):
+        path = write(self.tmp.name, ".1.0.gcode", CC2_FIVE_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"] or self.app.jobs[0]["error"]))
+        self._status(self.p_cc2)
+        result = self._card_send(self.p_cc2)
+        self.assertIn("roll 5", result["text"])
+        self.assertEqual(self.cc2.started, [])
+        result = self._card_send(self.p_cc2, rolls={"5": 1})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(self.cc2.start_requests[-1]["config"]["slot_map"]), 5)
+
     def test_cc2_card_send_refuses_a_picked_roll_of_another_material(self):
         path = write(self.tmp.name, ".1.0.gcode", CC2_GCODE)
         self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
@@ -1300,6 +1350,17 @@ class LibraryTests(unittest.TestCase):
         (sent,) = self._send(entry_id, [self.p_u1], toolhead=1)      # the file is for toolhead 2; print it from 1
         self.assertTrue(sent["ok"], sent)
         self.assertEqual(self.u1.start_options[-1]["options"]["map_table"], [[0, 0], [1, 0], [2, 2], [3, 3]])
+
+    def test_library_send_moves_snapmaker_colors_and_refuses_a_fifth_toolhead(self):
+        self._slice_and_save(gcode=U1_TWO_GCODE)
+        entry_id = self.app.library()[0]["id"]
+        self._status(self.p_u1)
+        (sent,) = self._send(entry_id, [self.p_u1], toolheads={"1": 5})
+        self.assertIn("only filaments 1 to 4", sent["text"])
+        self.assertEqual(self.u1.started, [])
+        (sent,) = self._send(entry_id, [self.p_u1], toolheads={"1": 3, "2": 1})
+        self.assertTrue(sent["ok"], sent)
+        self.assertEqual(self.u1.start_options[-1]["options"]["map_table"], [[0, 2], [1, 0], [2, 2], [3, 3]])
 
     def test_send_is_refused_for_an_empty_toolhead_wrong_material_or_wrong_printer(self):
         self._slice_and_save()
@@ -1479,6 +1540,116 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.app.jobs, [])
         self.assertFalse(os.path.exists(first["path"]))
         self.assertEqual(len(self.app.library()), 1)                 # the kept plate is untouched
+
+    def _slice(self, name, gcode, plate=None):
+        path = write(self.tmp.name, name, gcode)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "", plate)
+        job = self.app.jobs[0]
+        self.assertTrue(wait_for(lambda: job["ready"] or job["error"]))
+        self.assertEqual(job["error"], "")
+        return job
+
+    def _restore(self, key):
+        before = {id(job) for job in self.app.jobs}
+        self.app.handle({"command": "restore_slices", "key": key})
+        pending = [job for job in self.app.jobs if id(job) not in before]
+        self.assertTrue(wait_for(lambda: all(job["ready"] or job["error"] for job in pending)))
+        return pending
+
+    def test_a_cleared_plate_comes_back_from_orcas_own_file(self):
+        # Slice on an unchanged plate does not export again, so Bring back is the only way to get it back (2026-12-06).
+        job = self._slice(".1.0.gcode", U1_GCODE, plate=1)
+        key, md5 = job["key"], job["md5"]
+        self.app.handle({"command": "clear_slices", "key": key})
+        self.assertEqual(self.app.jobs, [])
+        self.assertEqual(self.app.snapshot()["restorable"], {key: 1})
+        (back,) = self._restore(key)
+        self.assertEqual((back["error"], back["ready"], back["md5"], back["plate"], back["orca_plate"]), ("", True, md5, 1, True))
+        self.assertTrue(os.path.exists(back["path"]))
+        self.assertEqual(self.app.snapshot()["job_for"][self.p_u1["id"]], back["id"])       # the U1 card sends it again
+        self.assertEqual(self.app.snapshot()["restorable"], {})
+        self.assertEqual(self._restore(key), [])                                           # nothing left to bring back
+
+    def test_a_cleared_plate_cannot_come_back_once_sliced_again_changed_or_closed(self):
+        job = self._slice(".1.0.gcode", U1_GCODE)
+        self.app.handle({"command": "clear_slices", "key": job["key"]})
+        self.app.mark_stale()                                   # the plate was edited after Clear
+        self.assertEqual(self.app.snapshot()["restorable"], {})
+
+        job = self._slice(".1.0.gcode", U1_GCODE)
+        self.app.handle({"command": "clear_slices", "key": job["key"]})
+        time.sleep(0.01)
+        write(self.tmp.name, ".1.0.gcode", U1_TWO_GCODE)        # OrcaSlicer sliced again into the same file
+        self.assertEqual(self.app.snapshot()["restorable"], {})
+        notes = []
+        self.app._notify = lambda level, text: notes.append(text)
+        self.assertEqual(self._restore(job["key"]), [])
+        self.assertIn("sliced again", notes[0])
+
+        job = self._slice(".1.0.gcode", U1_GCODE)
+        self.app.handle({"command": "clear_slices", "key": job["key"]})
+        self.app.project_closed()
+        self.assertEqual(self.app.snapshot()["restorable"], {})
+
+    def test_a_cleared_plate_whose_file_changed_unseen_is_refused(self):
+        # Same size and time but other content: the md5 read at Clear decides.
+        job = self._slice(".1.0.gcode", U1_GCODE)
+        self.app.handle({"command": "clear_slices", "key": job["key"]})
+        path, stat = job["source"], os.stat(job["source"])
+        with open(path, "w") as handle:
+            handle.write(U1_GCODE.replace("3.50", "3.51"))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        (back,) = self._restore(job["key"])
+        self.assertIn("changed since the plate was cleared", back["error"])
+        self.assertFalse(back["ready"])
+        self.assertEqual([j for j in self.app.jobs if j["ready"]], [])
+
+    def test_bringing_back_an_earlier_printer_types_plate_leaves_the_newest_slice_in_charge(self):
+        u1 = self._slice(".1.0.gcode", U1_GCODE)
+        cc2 = self._slice(".2.0.gcode", CC2_GCODE)              # sliced for the next type: the U1 plate is settled
+        self.app.handle({"command": "clear_slices", "key": u1["key"]})
+        (back,) = self._restore(u1["key"])
+        self.assertTrue(back["settled"])
+        self.assertFalse(cc2.get("settled"))
+        self.app.mark_stale()                                   # only the newest slice tracks the plate
+        self.assertTrue(cc2["stale"])
+        self.assertFalse(back["stale"])
+        view = self.app.snapshot()["job_for"]
+        self.assertEqual((view[self.p_u1["id"]], view[self.p_cc2["id"]]), (back["id"], cc2["id"]))
+
+    def test_a_deleted_plate_takes_its_cleared_slice_with_it(self):
+        self._slice(".1.0.gcode", U1_GCODE + "; plate 1\n", plate=1)
+        job = self._slice(".1.1.gcode", U1_GCODE + "; plate 2\n", plate=2)
+        self.app.handle({"command": "clear_slices", "key": job["key"]})
+        self.app.plate_deleted(1)
+        (back,) = self._restore(job["key"])
+        self.assertEqual((back["error"], back["plate"]), ("", 1))      # plate 2 became plate 1
+
+    def test_removing_one_plate_keeps_the_others_and_restore_brings_it_back(self):
+        one = self._slice(".1.0.gcode", U1_GCODE + "; plate 1\n", plate=1)
+        two = self._slice(".1.1.gcode", U1_GCODE + "; plate 2\n", plate=2)
+        three = self._slice(".1.2.gcode", U1_GCODE + "; plate 3\n", plate=3)
+        self.app.handle({"command": "choose_plate", "id": two["id"]})
+        self.app.handle({"command": "pick_plate", "printer_id": self.p_u1["id"], "plate": 2})
+        self.app.handle({"command": "remove_slice", "id": two["id"]})
+        self.assertEqual([j["plate"] for j in self.app.jobs], [3, 1])
+        self.assertFalse(os.path.exists(two["path"]))
+        state = self.app.snapshot()
+        self.assertEqual(state["job_for"][self.p_u1["id"]], three["id"])     # the newest plate left is sent instead
+        self.assertNotIn(self.p_u1["id"], state["picks"])
+        self.assertEqual(state["restorable"], {two["key"]: 1})
+        self.app.handle({"command": "choose_plate", "id": one["id"]})     # the user moves on to plate 1
+        (back,) = self._restore(two["key"])
+        self.assertEqual((back["error"], back["plate"]), ("", 2))
+        self.assertEqual(self.app.snapshot()["job_for"][self.p_u1["id"]], one["id"])   # restore does not take the dot
+        self.assertTrue(back["settled"])                                    # plate 3, sliced later, tracks the plate
+
+    def test_restoring_the_plate_the_cards_sent_sends_it_again(self):
+        self._slice(".1.0.gcode", U1_GCODE + "; plate 1\n", plate=1)
+        two = self._slice(".1.1.gcode", U1_GCODE + "; plate 2\n", plate=2)
+        self.app.handle({"command": "remove_slice", "id": two["id"]})
+        (back,) = self._restore(two["key"])
+        self.assertEqual(self.app.snapshot()["job_for"][self.p_u1["id"]], back["id"])
 
     def test_a_second_window_does_not_remove_the_first_windows_sliced_plates(self):
         first, second = self._two_plates()
@@ -3687,20 +3858,66 @@ class PanelDialogTests(unittest.TestCase):
         self._show_state()
         self.page.click("[data-start='%s']" % self.p_cc2["id"])
         # Both the roll picker and the start options: the 0.6.1 bug kept only the options.
-        self.assertEqual(self.page.locator("#dialog #c-roll").count(), 1)
+        self.assertEqual(self.page.locator("#dialog #c-roll-2").count(), 1)
         self.assertEqual(self.page.locator("#dialog #opt-level").count(), 1)
-        self.assertEqual(self.page.input_value("#c-roll"), "")            # as sliced, preselected
-        self.page.select_option("#c-roll", "3")
-        self.assertEqual(self.page.input_value("#c-roll"), "3")           # kept through the redraw
+        self.assertEqual(self.page.input_value("#c-roll-2"), "")          # as sliced, preselected
+        self.page.select_option("#c-roll-2", "3")
+        self.assertEqual(self.page.input_value("#c-roll-2"), "3")         # kept through the redraw
         self.assertEqual(self.page.locator("#dialog #opt-level").count(), 1)
         self.page.click("#dlg-ok")
         (message,) = self._sent("send")
-        self.assertEqual((message["roll"], message["start"], message["printer_ids"]), (3, True, [self.p_cc2["id"]]))
+        self.assertEqual((message["rolls"], message["start"], message["printer_ids"]), ({"2": 3}, True, [self.p_cc2["id"]]))
         # The message as the panel sent it starts the print from roll 3.
         self.app.handle(message)
         self.assertTrue(wait_for(lambda: not self.app.sends.get(self.p_cc2["id"], {"active": True})["active"]))
         self.assertTrue(self.app.sends[self.p_cc2["id"]]["ok"], self.app.sends[self.p_cc2["id"]])
         self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"], [{"t": 1, "canvas_id": 0, "tray_id": 2}])
+
+    def test_clear_then_bring_back_from_the_panel(self):
+        job = self._slice(U1_GCODE)
+        self._show_state()
+        self.page.click("[data-type-clear='%s']" % job["key"])
+        self.page.click("#dlg-ok")
+        (message,) = self._sent("clear_slices")
+        self.app.handle(message)
+        self._show_state()
+        self.assertEqual(self.page.locator("[data-type-clear]").count(), 0)
+        restore = self.page.locator("[data-type-restore='%s']" % job["key"])
+        self.assertEqual(restore.inner_text(), "Restore")
+        # It sits in the footer, where Clear was, and reads as a button before any hover.
+        self.assertEqual(restore.evaluate("b => b.parentNode.querySelector('[data-type-presets]') !== null"), True)
+        self.assertNotEqual(restore.evaluate("b => getComputedStyle(b).borderTopColor"), "rgba(0, 0, 0, 0)")
+        restore.click(timeout=3000)
+        (message,) = self._sent("restore_slices")
+        self.app.handle(message)
+        self.assertTrue(wait_for(lambda: any(j["ready"] for j in self.app.jobs)))
+        self._show_state()
+        self.assertEqual(self.page.locator("[data-type-restore]").count(), 0)
+        self.assertEqual(self.page.locator("[data-type-clear='%s'].dz" % job["key"]).count(), 1)  # held again, Clear in red
+
+    def test_each_plate_has_its_own_remove_when_there_are_several(self):
+        path = write(self.tmp.name, ".1.0.gcode", U1_GCODE + "; 1\n")
+        self.app.on_gcode_exported(path, "", 1)
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"]))
+        self._show_state()
+        self.assertEqual(self.page.locator("[data-plate-remove]").count(), 0)         # one plate: the footer Clear does it
+        self.assertEqual(self.page.inner_text("[data-type-clear]"), "Clear")
+        path = write(self.tmp.name, ".1.1.gcode", U1_GCODE + "; 2\n")
+        self.app.on_gcode_exported(path, "", 2)
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"]))
+        self._show_state()
+        self.assertEqual(self.page.locator("[data-plate-remove]").count(), 2)
+        self.assertEqual(self.page.inner_text("[data-type-clear]"), "Clear all (2)")
+        first = self.page.locator("[data-plate-remove]").first
+        self.assertEqual(first.get_attribute("aria-label"), "Remove Plate 1")
+        first.click()
+        (message,) = self._sent("remove_slice")
+        self.app.handle(message)
+        self._show_state()
+        self.assertEqual(self.page.locator("[data-plate-remove]").count(), 0)
+        # The keyboard lands on Restore, the only control left that undoes it.
+        self.assertEqual(self.page.evaluate("document.activeElement.getAttribute('data-type-restore')"), "u1")
+        self.assertEqual(self.page.inner_text("[data-type-restore]"), "Restore (1)")
 
     def test_upload_only_and_snapmaker_dialogs_offer_no_roll(self):
         self._slice(CC2_GCODE)
@@ -3708,14 +3925,32 @@ class PanelDialogTests(unittest.TestCase):
         self._poll(self.p_cc2); self._poll(self.p_u1)
         self._show_state()
         self.page.click("[data-upload='%s']" % self.p_cc2["id"])           # upload only: nothing starts, no roll
-        self.assertEqual(self.page.locator("#dialog #c-roll").count(), 0)
+        self.assertEqual(self.page.locator("#dialog select[data-roll-slot]").count(), 0)
         self.page.click("#dlg-cancel")
         self.page.click("[data-start='%s']" % self.p_u1["id"])
-        self.assertEqual(self.page.locator("#dialog #c-roll").count(), 0)
+        self.assertEqual(self.page.locator("#dialog [id^=c-roll-]").count(), 0)     # a Snapmaker has toolheads, not rolls
+        self.assertEqual(self.page.locator("#dialog #c-tool-2").count(), 1)
         self.assertEqual(self.page.locator("#dialog #opt-flow").count(), 1)
         self.page.click("#dlg-ok")
         (message,) = self._sent("send")
-        self.assertIsNone(message.get("roll"))
+        self.assertEqual((message.get("rolls"), message.get("toolheads")), ({}, {}))
+
+    def test_snapmaker_two_color_plate_gets_one_toolhead_choice_per_color(self):
+        self._slice(U1_TWO_GCODE)
+        self._poll(self.p_u1)
+        self._show_state()
+        self.page.click("[data-start='%s']" % self.p_u1["id"])
+        self.assertEqual(self.page.locator("#dialog select[data-roll-slot]").count(), 2)
+        self.page.select_option("#c-tool-1", "3")       # (the stand-in U1's toolhead 4 is empty)
+        self.page.select_option("#c-tool-2", "1")       # white printed from toolhead 1, swapped
+        self.assertTrue(self.page.is_enabled("#dlg-ok"))
+        self.page.click("#dlg-ok")
+        (message,) = self._sent("send")
+        self.assertEqual(message["toolheads"], {"1": 3, "2": 1})
+        self.app.handle(message)
+        self.assertTrue(wait_for(lambda: not self.app.sends.get(self.p_u1["id"], {"active": True})["active"]))
+        self.assertTrue(self.app.sends[self.p_u1["id"]]["ok"], self.app.sends[self.p_u1["id"]])
+        self.assertEqual(self.u1.start_options[-1]["options"]["map_table"], [[0, 2], [1, 0], [2, 2], [3, 3]])
 
     def test_library_dialog_offers_the_roll_and_sends_the_one_picked(self):
         job = self._slice(CC2_GCODE)
@@ -3725,11 +3960,45 @@ class PanelDialogTests(unittest.TestCase):
         self.page.click("[data-view='library']")
         (entry,) = self.app.library()
         self.page.click("[data-lib-send='%s']" % entry["id"])
-        self.assertEqual(self.page.locator("#dialog #l-roll").count(), 1)
-        self.page.select_option("#l-roll", "3")
+        self.assertEqual(self.page.locator("#dialog #l-roll-2").count(), 1)
+        self.page.select_option("#l-roll-2", "3")
         self.page.click("#dlg-ok")
         (message,) = self._sent("library_send")
-        self.assertEqual((message["roll"], message["id"]), (3, entry["id"]))
+        self.assertEqual((message["rolls"], message["id"]), ({"2": 3}, entry["id"]))
+
+    def test_two_color_plate_gets_one_roll_choice_per_color(self):
+        # 2026-12-05: black on roll 1 and white on roll 2, printed from rolls 3 and 4 instead.
+        self._slice(CC2_TWO_GCODE)
+        self._poll(self.p_cc2)
+        self._show_state()
+        self.page.click("[data-start='%s']" % self.p_cc2["id"])
+        self.assertEqual(self.page.locator("#dialog select[data-roll-slot]").count(), 2)    # one per color, no more
+        self.page.select_option("#c-roll-1", "3")
+        self.page.select_option("#c-roll-2", "4")
+        self.assertEqual((self.page.input_value("#c-roll-1"), self.page.input_value("#c-roll-2")), ("3", "4"))
+        self.assertTrue(self.page.is_enabled("#dlg-ok"))       # moved rolls are the choice of color: no confirm
+        self.page.click("#dlg-ok")
+        (message,) = self._sent("send")
+        self.assertEqual(message["rolls"], {"1": 3, "2": 4})
+        self.app.handle(message)
+        self.assertTrue(wait_for(lambda: not self.app.sends.get(self.p_cc2["id"], {"active": True})["active"]))
+        self.assertTrue(self.app.sends[self.p_cc2["id"]]["ok"], self.app.sends[self.p_cc2["id"]])
+        self.assertEqual(self.cc2.start_requests[-1]["config"]["slot_map"],
+                         [{"t": 0, "canvas_id": 0, "tray_id": 2}, {"t": 1, "canvas_id": 0, "tray_id": 3}])
+
+    def test_more_colors_than_rolls_needs_a_roll_for_each_extra_one(self):
+        self._slice(CC2_FIVE_GCODE)
+        self._poll(self.p_cc2)
+        self._show_state()
+        self.page.click("[data-start='%s']" % self.p_cc2["id"])
+        self.assertEqual(self.page.locator("#dialog select[data-roll-slot]").count(), 5)
+        self.assertEqual(self.page.locator("#c-roll-5 option").count(), 5)      # Pick a roll + the printer's 4 rolls
+        self.assertFalse(self.page.is_enabled("#dlg-ok"))                       # filament 5 has no roll yet
+        self.page.select_option("#c-roll-5", "1")                               # black again: shares roll 1
+        self.assertTrue(self.page.is_enabled("#dlg-ok"))
+        self.page.click("#dlg-ok")
+        (message,) = self._sent("send")
+        self.assertEqual(message["rolls"], {"5": 1})
 
 
 if __name__ == "__main__":

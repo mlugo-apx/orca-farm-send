@@ -37,6 +37,11 @@ def _clock(when):
     return time.strftime("%H:%M", time.localtime(when))
 
 
+def _file_sig(stat):
+    """Size and modification time of a file, to tell whether OrcaSlicer rewrote it."""
+    return [stat.st_size, stat.st_mtime_ns]
+
+
 def _short_duration(seconds):
     if seconds is None:
         return ""
@@ -90,6 +95,63 @@ class WorkerPool:
                 pass   # a failing job must not take a worker down; each job reports its own errors
 
 
+# A Snapmaker's start carries a map for filaments 1 to 4 only (core.toolhead_map_table).
+SNAPMAKER_MAP_SLOTS = 4
+
+
+def roll_choice(message, filaments, key="rolls", single="roll"):
+    """{filament number: roll or toolhead} from a send message. "rolls" maps any filament of the plate to a
+    roll of a Centauri Carbon 2, "toolheads" to a Snapmaker toolhead; the older "roll" moves a one-filament
+    plate. Bad entries are dropped."""
+    wanted = {}
+    for slot, roll in (message.get(key) or {}).items():
+        try:
+            wanted[int(slot)] = int(roll)
+        except (TypeError, ValueError):
+            pass
+    try:
+        roll = int(message.get(single) or 0) if single else 0
+    except (TypeError, ValueError):
+        roll = 0
+    if roll and len(filaments) == 1:
+        wanted[int(filaments[0].get("slot") or 0)] = roll
+    return wanted
+
+
+def roll_plan(filaments, wanted, tools, any_color, word="roll"):
+    """Which roll each filament of a plate prints from on a Centauri Carbon 2, and why it cannot start.
+
+    wanted: {filament number: roll} picked in the dialog; the rest print as sliced (filament N from roll N).
+    Several filaments may print from one roll, so a plate with more colors than rolls can print (2026-12-05,
+    the user: "we shouldn't be limited to 4 colors"). The material is checked in every roll used; the color
+    only where a filament prints as sliced, because picking a roll is picking its color.
+    Returns (problem, color_only, mapping): mapping holds only the filaments moved to another roll."""
+    mapping = {}
+    for filament in filaments:
+        try:
+            slot = int(filament.get("slot"))
+        except (TypeError, ValueError):
+            continue
+        roll = wanted.get(slot, slot)
+        if roll != slot:
+            if word == "toolhead" and not (1 <= slot <= SNAPMAKER_MAP_SLOTS and 1 <= roll <= SNAPMAKER_MAP_SLOTS):
+                return "a Snapmaker can move only filaments 1 to %d between toolheads 1 to %d" % (
+                    SNAPMAKER_MAP_SLOTS, SNAPMAKER_MAP_SLOTS), False, mapping
+            mapping[slot] = roll
+        problem = toolhead_problem(tools, roll, filament.get("type"), filament.get("preset"))
+        if problem:
+            return problem.replace("toolhead", word), False, mapping
+    if not any_color:
+        for filament in filaments:
+            slot = filament.get("slot")
+            if slot in mapping:
+                continue
+            problem = toolhead_color_problem(tools, slot, filament.get("color"))
+            if problem:
+                return problem.replace("toolhead", word), True, mapping
+    return "", False, mapping
+
+
 class FarmApp:
     def __init__(self, storage_dir, post, notify=None, preset_dirs=(), default_name=None, spawn=None,
                  read_presets=None, apply_presets=None, list_presets=None, window_id=None):
@@ -136,6 +198,10 @@ class FarmApp:
         self._library_cache, self._library_stamp = None, None
         self.chosen = {}        # printer type key -> id of the sliced plate its cards send
         self.picks = {}         # printer id -> plate number its card sends instead (a plate number, so a re-slice keeps it)
+        # Plates taken off with Clear that can still come back: OrcaSlicer keeps its own sliced file, and
+        # clicking Slice on an unchanged plate does not slice (or export) again, so without this a cleared
+        # plate could only come back by changing the model (2026-12-06). This window and session only.
+        self.cleared = []
         self._saved_names = {}  # md5 of a kept plate -> its item name, refreshed with every snapshot
         self._clear_slice_dir()
         self._load_jobs()
@@ -410,10 +476,14 @@ class FarmApp:
             if (before.st_size, before.st_mtime) != (after.st_size, after.st_mtime) or os.path.getsize(copy + ".part") != after.st_size:
                 raise FarmError("The plate was sliced again while it was being read. The newer slice replaces it.")
             os.replace(copy + ".part", copy)
+            job["source_sig"] = _file_sig(after)
             meta = parse_gcode_meta(copy)
             if not meta.get("printer_model"):
                 raise FarmError("The sliced G-code does not name a printer model, so it cannot be matched to a printer.")
             job["objects"], job["md5"] = count_objects(copy), file_md5(copy)
+            restore = job.get("restore")
+            if restore and job["md5"] != restore["md5"]:
+                raise FarmError("OrcaSlicer's sliced file changed since the plate was cleared. Slice the plate again.")
             replaced = []
             with self.lock:
                 if job not in self.jobs:          # project closed or superseded while copying
@@ -435,14 +505,25 @@ class FarmApp:
                         other.get("plate") == job["plate"] or (job.get("orca_plate") and not other.get("orca_plate")))
                     replaced += [other["path"] for other in self.jobs if same(other)]
                     self.jobs = [other for other in self.jobs if not same(other)]
-                    self.chosen[job["key"]] = job["id"]            # the plate just sliced is the one the cards send
                     job["ready"] = True
-                    # Plates sliced earlier for other printer types are finished work. Re-arranging
-                    # the bed for the next type is normal and must not flag them as out of date, so
-                    # only the newest slice keeps tracking changes to the plate.
-                    for other in self.jobs:
-                        if other is not job:
-                            other["settled"], other["stale"] = True, False
+                    if restore:
+                        # A plate brought back keeps its old place: the cards send it again only if they did
+                        # before (or nothing else of its type is held), and a plate that was finished work
+                        # (an earlier slice) stays so, leaving the newest slice to track the plate.
+                        job["settled"] = bool(restore.get("settled")) or any(
+                            o is not job and o["ready"] and not o.get("settled") for o in self.jobs)   # sliced since
+                        # (a plate ticked since the removal stays ticked).
+                        if (restore.get("chosen") and job["key"] not in self.chosen) or \
+                                not [o for o in self.jobs if o is not job and o["ready"] and o.get("key") == job["key"]]:
+                            self.chosen[job["key"]] = job["id"]
+                    else:
+                        self.chosen[job["key"]] = job["id"]        # the plate just sliced is the one the cards send
+                        # Plates sliced earlier for other printer types are finished work. Re-arranging
+                        # the bed for the next type is normal and must not flag them as out of date, so
+                        # only the newest slice keeps tracking changes to the plate.
+                        for other in self.jobs:
+                            if other is not job:
+                                other["settled"], other["stale"] = True, False
             for path in replaced:
                 self._remove_file(path)
         except FarmError as error:
@@ -528,6 +609,10 @@ class FarmApp:
         """The plate on screen changed. Only the newest slice can be out of date because of it."""
         changed = False
         with self.lock:
+            # A cleared newest slice no longer matches the plate: it cannot come back.
+            kept = [entry for entry in self.cleared if entry["settled"]]
+            changed = len(kept) != len(self.cleared)
+            self.cleared = kept
             for job in self.jobs:
                 if job["ready"] and not job.get("settled") and not job["stale"]:
                     job["stale"] = changed = True
@@ -538,7 +623,7 @@ class FarmApp:
     def project_closed(self):
         with self.lock:
             paths = [job["path"] for job in self.jobs if job["path"]]
-            self.jobs, self.slicing = [], False
+            self.jobs, self.slicing, self.cleared = [], False, []
         for path in paths:
             self._remove_file(path)
         self._save_jobs()
@@ -557,6 +642,10 @@ class FarmApp:
                     job["plate"] -= 1
             # A card's own plate follows OrcaSlicer's renumbering; a card whose plate is gone sends the ticked one.
             self.picks = {pid: (n - 1 if n > plate else n) for pid, n in self.picks.items() if n != plate}
+            self.cleared = [entry for entry in self.cleared if entry["plate"] != plate]
+            for entry in self.cleared:
+                if entry["plate"] > plate:
+                    entry["plate"] -= 1
         for job in gone:
             if job.get("path"):
                 self._remove_file(job["path"])
@@ -748,6 +837,8 @@ class FarmApp:
                 # The plate numbers each card can pick from, and the cards that picked their own.
                 "plate_choices": plate_choices,
                 "picks": dict(self.picks),
+                # Printer type key -> how many cleared plates can still come back.
+                "restorable": self._restorable_counts(),
                 # A slice for a printer outside the farm is not announced either.
                 "slicing": self.slicing and (not (self.current or {}).get("model") or self._farm_model(self.current["model"])),
                 "status": dict(self.status),
@@ -785,6 +876,12 @@ class FarmApp:
                           "active": bool(active),
                           "printers": [p["name"] for p in self.store.printers if model_key(p.get("model")) == key]})
         return views
+
+    def _restorable_counts(self):
+        counts = {}
+        for entry in self._restorable():
+            counts[entry["key"]] = counts.get(entry["key"], 0) + 1
+        return counts
 
     def _type_views(self):
         """One row per printer type the user works with: its printers, its remembered presets and
@@ -1174,12 +1271,6 @@ class FarmApp:
         """Send to each listed printer the plate that was sliced for its type."""
         start = bool(message.get("start"))
         options = message.get("options") or {}
-        # roll: print a one-filament plate from this roll of a Centauri Carbon 2 instead of the one it was
-        # sliced for (the library send's picker, offered on the card's own dialog since 0.6.1).
-        try:
-            roll = int(message.get("roll") or 0) or None
-        except (TypeError, ValueError):
-            roll = None
         work = []
         with self.lock:
             names = {}
@@ -1207,20 +1298,28 @@ class FarmApp:
                     self._set_send(printer_id, False, "Blocked: %s." % wrong, ok=False)
                     continue
                 mine = dict(options)
-                moved = bool(start and roll and printer.get("kind") == KIND_CC2)
-                if moved:
-                    # The same rules as the library send: one filament only, the material is checked in the
-                    # roll picked, and the color is not (picking the roll is the choice of color).
+                if start and printer.get("kind") == KIND_CC2:
+                    # The rolls picked in the dialog (0.6.1: card sends too; 0.6.2: any filament, any roll).
                     used = job["meta"].get("filaments") or []
                     tools = (self.status.get(printer_id) or {}).get("tools") or []
-                    if len(used) != 1:
-                        problem = "only a one-filament plate can be moved to another roll"
-                    else:
-                        mine["toolhead_map"] = {used[0]["slot"]: roll}
-                        problem = toolhead_problem(tools, roll, used[0].get("type"), used[0].get("preset")).replace("toolhead", "roll")
+                    problem, color_only, mapping = roll_plan(used, roll_choice(message, used), tools, options.get("any_color"))
                     if problem:
-                        self._set_send(printer_id, False, "Not started: %s. Pick another roll, or use Upload only." % problem, ok=False)
+                        self._set_send(printer_id, False, "Not started: %s. %s" % (problem, "Pick the roll with that color, or confirm the loaded color."
+                                       if color_only else "Pick another roll, or use Upload only."), ok=False)
                         continue
+                    if mapping:
+                        mine["toolhead_map"] = mapping
+                elif start and printer.get("kind") == KIND_MOONRAKER and roll_choice(message, job["meta"].get("filaments") or [], "toolheads", None):
+                    # Toolheads picked in the dialog (0.6.2), with the same rules as the rolls of a CC2.
+                    used = job["meta"].get("filaments") or []
+                    tools = (self.status.get(printer_id) or {}).get("tools") or []
+                    problem, color_only, mapping = roll_plan(used, roll_choice(message, used, "toolheads", None), tools,
+                                                             options.get("any_color"), word="toolhead")
+                    if problem:
+                        self._set_send(printer_id, False, "Not started: %s. %s" % (problem, "Pick the toolhead with that color, or confirm the loaded color."
+                                       if color_only else "Pick another toolhead, or use Upload only."), ok=False)
+                        continue
+                    mine["toolhead_map"] = mapping
                 elif start:
                     # The same check a library send makes: a plate sliced for one material must not start
                     # on a printer that reports another loaded where the plate prints from (2026-11-29: PLA
@@ -1656,13 +1755,79 @@ class FarmApp:
         key = message.get("key")
         with self.lock:
             gone = [job for job in self.jobs if job.get("key") == key and job["ready"]]
+            chosen = self._chosen_plate(key)
             self.jobs = [job for job in self.jobs if job not in gone]
             self.chosen.pop(key, None)
             self._drop_picks(key)
+            for job in gone:
+                self._remember_cleared(job, job is chosen)
         for job in gone:
             self._remove_file(job["path"])
         self._save_jobs()
         self.post_state()
+
+    def _cmd_remove_slice(self, message):
+        """Drop one sliced plate (the x on its row). Restore brings it back like a Clear. When it was the plate
+        the cards send, they send the newest plate left of that type."""
+        with self.lock:
+            job = next((j for j in self.jobs if j["id"] == message.get("id") and j["ready"]), None)
+            if job is None:
+                return
+            key, chosen = job["key"], self._chosen_plate(job["key"])
+            self.jobs = [other for other in self.jobs if other is not job]
+            if chosen is job:
+                self.chosen.pop(key, None)
+            # A card that picked this plate's number sends the ticked plate again.
+            for printer in self.store.printers:
+                if model_key(printer.get("model") or "") == key and self.picks.get(printer["id"]) == job.get("plate"):
+                    self.picks.pop(printer["id"], None)
+            self._remember_cleared(job, chosen is job)
+        self._remove_file(job["path"])
+        self._save_jobs()
+        self.post_state()
+
+    def _remember_cleared(self, job, chosen):
+        """Keep what is needed to bring a dropped plate back (called holding the lock). Only a plate read from
+        OrcaSlicer's file this session can come back, from that same file."""
+        if job.get("source") and job.get("source_sig") and job.get("md5"):
+            self.cleared = [entry for entry in self.cleared if entry["source"] != job["source"]]
+            self.cleared.append({"key": job["key"], "source": job["source"], "sig": job["source_sig"], "md5": job["md5"],
+                                 "name": job.get("name") or "", "plate": job.get("plate") or 1,
+                                 "orca_plate": bool(job.get("orca_plate")), "settled": bool(job.get("settled")),
+                                 "chosen": chosen})
+
+    def _restorable(self, key=None):
+        """Cleared plates whose OrcaSlicer file is still the one that was read (the same size and time).
+        A slice since then rewrites that file, so this also drops a plate that was sliced again."""
+        found = []
+        for entry in self.cleared:
+            if key is not None and entry["key"] != key:
+                continue
+            try:
+                if _file_sig(os.stat(entry["source"])) == entry["sig"]:
+                    found.append(entry)
+            except OSError:
+                pass
+        return found
+
+    def _cmd_restore_slices(self, message):
+        """Bring back the plates of one printer type taken off with Clear, from OrcaSlicer's own sliced files."""
+        key = message.get("key")
+        with self.lock:
+            entries = self._restorable(key)
+            self.cleared = [entry for entry in self.cleared if entry["key"] != key]
+            jobs = []
+            for entry in entries:
+                job = {"id": uuid.uuid4().hex[:10], "source": entry["source"], "path": "", "name": entry["name"],
+                       "captured_at": time.time(), "ready": False, "error": "", "stale": False, "meta": {}, "key": "",
+                       "plate": entry["plate"], "orca_plate": entry["orca_plate"], "restore": entry}
+                self.jobs.insert(0, job)
+                jobs.append(job)
+        if not jobs:
+            self._notify("error", "Farm Send: those plates cannot come back: the plate changed or was sliced again since. Slice it again.")
+        self.post_state()
+        for job in jobs:
+            self._spawn(self._read_job, job)
 
     def _cmd_library_delete(self, message):
         entry = next((e for e in self.library() if e["id"] == message.get("id")), None)
@@ -1682,9 +1847,10 @@ class FarmApp:
         entry = next((e for e in self.library() if e["id"] == message.get("id")), None)
         self._library_start(entry, message.get("printer_ids") or [], bool(message.get("start")),
                             dict(message.get("options") or {}), message.get("toolhead"), keep=message.get("keep"),
-                            roll=message.get("roll"))
+                            rolls=roll_choice(message, (entry or {}).get("filaments") or []),
+                            toolheads=roll_choice(message, (entry or {}).get("filaments") or [], "toolheads", None))
 
-    def _library_start(self, entry, printer_ids, start, options, toolhead=None, order_id=None, keep=None, roll=None, expected=None):
+    def _library_start(self, entry, printer_ids, start, options, toolhead=None, order_id=None, keep=None, rolls=None, expected=None, toolheads=None):
         """keep: print only this many parts of the plate (Snapmaker / Klipper printers; the rest are
         skipped on the printer). None or the full count prints the whole plate."""
         work = []
@@ -1692,10 +1858,6 @@ class FarmApp:
             keep = int(keep) if keep is not None else None
         except (TypeError, ValueError):
             keep = None
-        try:
-            roll = int(roll) if roll else None
-        except (TypeError, ValueError):
-            roll = None
         if entry is not None and keep is not None and keep >= (entry.get("parts") or 0):
             keep = None
         with self.lock:
@@ -1729,12 +1891,17 @@ class FarmApp:
                         else:
                             mine["toolhead_map"] = {used[0]["slot"]: int(toolhead)}
                             problem = toolhead_problem(tools, int(toolhead), used[0].get("type"), used[0].get("preset"))
-                    elif roll and printer.get("kind") == KIND_CC2:
-                        if len(used) != 1:
-                            problem = "Not started: only a one-filament plate can be moved to another roll."
-                        else:
-                            mine["toolhead_map"] = {used[0]["slot"]: roll}
-                            problem = toolhead_problem(tools, roll, used[0].get("type"), used[0].get("preset")).replace("toolhead", "roll")
+                    elif toolheads and printer.get("kind") == KIND_MOONRAKER:
+                        problem, color_only, mapping = roll_plan(used, toolheads, tools, mine.get("any_color"), word="toolhead")
+                        if color_only:
+                            problem += ". Pick the toolhead with the right color, or confirm the loaded color"
+                        mine["toolhead_map"] = mapping
+                    elif printer.get("kind") == KIND_CC2:
+                        problem, color_only, mapping = roll_plan(used, rolls or {}, tools, mine.get("any_color"))
+                        if color_only:
+                            problem += ". Pick the roll with the right color, or confirm the loaded color"
+                        if mapping:
+                            mine["toolhead_map"] = mapping
                     else:
                         for filament in used:   # printing as sliced: every toolhead it uses must be usable
                             problem = problem or toolhead_problem(tools, filament.get("slot"), filament.get("type"), filament.get("preset"))

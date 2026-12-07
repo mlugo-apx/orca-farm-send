@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2
+
+- **Print from roll for every color.** On a Centauri Carbon 2, the send dialog (card or Library) now has one roll choice per color of the plate, so a black and white plate sliced for rolls 1 and 2 can print from rolls 3 and 4, or any other combination. Several colors can share a roll, so a plate with more colors than the printer has rolls can print: each color numbered past the last roll needs a roll picked. The roll list comes from the rolls the printer reports. The material is checked in every roll used; the color only for colors left as sliced.
+- **Print from toolhead for every color.** A Snapmaker U1 gets the same: one toolhead choice per color, on the card's Upload and print and in the Library send (which only offered it for one-color plates). Filaments 1 to 4 can be moved, since the printer's start map has four rows.
+- **Restore cleared plates.** After **Clear** on a printer type, **Restore** beside it brings the plates back, read again from OrcaSlicer's own sliced file. Before, a cleared plate came back only by changing the model, because clicking Slice on an unchanged plate does not slice again. It works until the plate is changed or sliced again, or the project is closed.
+- **Remove one plate.** With several plates held for a printer type, each plate's row has an **×** that removes only that plate; the footer button reads **Clear all (N)**. No confirm: **Restore** brings removed plates back. When the removed plate was the one the cards send, they send the newest plate left.
+- **Buttons look like buttons.** The small in-panel buttons (Clear, Edit presets, Select all, Open and the others) now show their outline at rest instead of only under the cursor. Clear is outlined in red.
+
 ## 0.6.1
 
 - **Print from roll on the card.** A printer card's **Upload and print** dialog now offers **Print from roll** for a one-filament plate on a Centauri Carbon 2, as the Library send already did. The printer switches to the roll picked before the first layer. The material in that roll is checked; its color is not, because picking the roll is picking the color.
