@@ -1691,7 +1691,7 @@ class LibraryTests(unittest.TestCase):
         shown = [post for post in self.posts if post.get("command") == "runs"][-1]
         self.assertEqual(shown["runs"][0]["result"], "finished")
         self.assertEqual(shown["runs"][0]["good"], 22)
-        self.assertEqual(shown["printers"], [{"name": "U1 #1", "started": 1, "finished": 1, "failed": 0, "not_printer": 0}])
+        self.assertEqual(shown["printers"], [{"name": "U1 #1", "started": 1, "finished": 1, "failed": 0, "not_printer": 0, "pauses": 0}])
 
     def test_run_log_names_a_plate_sent_straight_from_a_slice_and_bed_cleared_drops_the_note(self):
         path = write(self.tmp.name, ".1.0.gcode", U1_GCODE)
@@ -2448,18 +2448,18 @@ class AppTests(unittest.TestCase):
         self.u1.state = "printing"
         self.assertNotIn("notice", self._read(self.p_u1))       # starting is not news
         self.u1.state = "paused"
-        self.assertEqual(self._read(self.p_u1)["notice"]["level"], "error")
-        self.assertEqual(self.notes[-1], ("error", "Farm Send: U1 #1 paused busy"))
+        self.assertEqual(self._read(self.p_u1)["notice"]["level"], "pause")      # orange: the printer waits for you
+        self.assertEqual(self.notes[-1], ("pause", "U1 #1 paused \u00b7 busy \u00b7 0%\nThe printer gave no reason. Check the printer, then resume on it."))
         self.assertEqual(len(self.notes), 1)
         self._read(self.p_u1)
         self.assertEqual(len(self.notes), 1)                    # told once, but the card keeps the note
         self.assertIn("notice", self.app.status[self.p_u1["id"]])
         self.u1.state = "printing"                              # resumed: the pause note goes away
         self.assertNotIn("notice", self._read(self.p_u1))
-        self.assertEqual(self.notes[-1], ("info", "Farm Send: U1 #1 resumed busy"))   # and Orca hears it is over
+        self.assertEqual(self.notes[-1], ("info", "U1 #1 resumed busy"))   # and Orca hears it is over
         self.u1.state = "complete"
         status = self._read(self.p_u1)
-        self.assertEqual(self.notes[-1], ("info", "Farm Send: U1 #1 finished busy"))
+        self.assertEqual(self.notes[-1], ("info", "U1 #1 finished busy"))
         self.assertEqual(status["notice"]["text"], "U1 #1 finished busy")
         self.assertEqual(status["notice"]["file"], "busy.gcode")                  # the full name, for hover
         self.assertIn("notice", self._read(self.p_u1))          # stays on the card while idle
@@ -2478,16 +2478,77 @@ class AppTests(unittest.TestCase):
         self.u1.exception = {"id": 523, "index": 2, "code": 38, "message": "detect filament tangled!", "level": 2}
         status = self._read(self.p_u1)
         self.assertEqual(status["reason"], "filament tangled on toolhead 3")
-        self.assertEqual(self.notes[-1], ("error", "Farm Send: U1 #1 paused busy: filament tangled on toolhead 3"))
-        self.assertIn("filament tangled on toolhead 3", status["notice"]["text"])
+        self.assertEqual(self.notes[-1], ("pause", "U1 #1 paused \u00b7 busy \u00b7 0%\n"
+                                                   "Filament tangled on toolhead 3. Free the filament, then resume on the printer."))
+        self.assertEqual(status["notice"]["reason"], "filament tangled on toolhead 3")
         self.u1.state, self.u1.exception = "printing", {}       # the printer empties it on resume
         status = self._read(self.p_u1)
         self.assertEqual(status["reason"], "")
         self.assertNotIn("notice", status)
-        self.assertEqual(self.notes[-1], ("info", "Farm Send: U1 #1 resumed busy"))
+        self.assertEqual(self.notes[-1], ("info", "U1 #1 resumed busy"))
         self.u1.state = "paused"                                # paused by hand: no reason, none made up
         self._read(self.p_u1)
-        self.assertEqual(self.notes[-1], ("error", "Farm Send: U1 #1 paused busy"))
+        self.assertIn("The printer gave no reason.", self.notes[-1][1])
+
+    def test_history_keeps_what_happened_once_for_every_window(self):
+        other = FarmApp(self.folder.name, [].append, lambda level, text: None)     # a second OrcaSlicer window
+        self.u1.state = "printing"
+        self._read(self.p_u1)
+        other._watched[self.p_u1["id"]] = dict(self.app._watched[self.p_u1["id"]])
+        self.u1.state, self.u1.exception = "paused", {"id": 523, "index": 1, "code": 0, "message": "runout", "level": 2}
+        self._read(self.p_u1)
+        other._status_worker(other.store.get(self.p_u1["id"]))                     # it sees the same pause
+        self.u1.state, self.u1.exception = "printing", {}
+        self._read(self.p_u1)
+        self.u1.state = "complete"
+        self._read(self.p_u1)
+        self.app.handle({"command": "bed_cleared", "id": self.p_u1["id"]})
+        kinds = [(e["printer"], e["kind"]) for e in self.app.events.entries()]
+        self.assertEqual(kinds, [("U1 #1", "paused"), ("U1 #1", "resumed"), ("U1 #1", "finished"), ("U1 #1", "cleared")])
+        paused = self.app.events.entries()[0]
+        self.assertEqual((paused["reason"], paused["level"], paused["file"]), ("toolhead 2 ran out of filament", "pause", "busy.gcode"))
+        self.app.handle({"command": "history"})
+        shown = [post for post in self.posts if post.get("command") == "history"][-1]
+        self.assertEqual([e["kind"] for e in shown["events"]], ["cleared", "finished", "resumed", "paused"])   # newest first
+        self.assertEqual(shown["printers"], ["U1 #1"])
+
+    def test_a_pause_is_kept_on_the_print_it_happened_in(self):
+        self.slice(U1_GCODE)
+        (sent,) = self.send([self.p_u1], True)
+        self.assertTrue(sent["ok"], sent)
+        name = self.app.runs.runs[-1]["file"]
+        self.assertIn(("info", "U1 #1 started printing widget"), [(l, t.replace("Farm Send: ", "")) for l, t in self.notes])
+        self.u1.state = "printing"
+        self._read(self.p_u1)
+        self.u1.state, self.u1.exception = "paused", {"id": 532, "index": 0, "code": 1, "message": "dirty", "level": 2}
+        self._read(self.p_u1)
+        self._read(self.p_u1)                                                   # still paused: one pause
+        self.assertFalse(self.app.runs.paused(self.p_u1["id"], "camera saw a dirty bed", name))   # another window saw it too
+        self.u1.state, self.u1.exception = "printing", {}
+        self._read(self.p_u1)
+        run = self.app.runs.runs[-1]
+        self.assertEqual(run["file"], name)
+        self.assertEqual([p["reason"] for p in run["pauses"]], ["camera saw a dirty bed"])
+        self.assertIsNotNone(run["pauses"][0]["resumed_at"])
+        self.app.handle({"command": "runs"})
+        shown = [post for post in self.posts if post.get("command") == "runs"][-1]
+        self.assertEqual(shown["runs"][0]["pauses"], ["camera saw a dirty bed"])
+        self.assertEqual(shown["printers"][0]["pauses"], 1)
+        self.assertIn("started", [e["kind"] for e in self.app.events.entries()])
+
+    def test_an_alert_names_its_printer_so_orca_can_link_to_it(self):
+        told = []
+        app = FarmApp(self.folder.name, self.posts.append, lambda level, text: None,
+                      notify_printer=lambda level, text, printer_id: told.append((level, printer_id)))
+        app._watched[self.p_u1["id"]] = {"state": "printing", "filename": "a.gcode", "progress": 10, "errors": []}
+        self.u1.state = "paused"
+        app._status_worker(app.store.get(self.p_u1["id"]))
+        self.assertEqual(told, [("pause", self.p_u1["id"])])
+        app.focus(self.p_u1["id"])                                       # the link was clicked: the panel is opening
+        app.handle({"command": "init"})                                  # and says it has loaded
+        self.assertEqual([p["id"] for p in self.posts if p.get("command") == "focus"], [self.p_u1["id"], self.p_u1["id"]])
+        app.handle({"command": "init"})                                  # told once
+        self.assertEqual(len([p for p in self.posts if p.get("command") == "focus"]), 2)
 
     def test_a_cc2_pause_names_its_code(self):
         self.cc2.status_code = 2
@@ -2496,7 +2557,7 @@ class AppTests(unittest.TestCase):
         status = self._read(self.p_cc2)
         self.assertEqual(status["state"], "paused")
         self.assertEqual(status["reason"], "toolhead front cover detached (code 707)")
-        self.assertIn("paused busy: toolhead front cover detached (code 707)", self.notes[-1][1])
+        self.assertIn("CC1 paused \u00b7 busy \u00b7 40%\nToolhead front cover detached (code 707). Close the toolhead cover", self.notes[-1][1])
         self.cc2.paused, self.cc2.exceptions = False, []
         self._read(self.p_cc2)
         self.assertIn("resumed", self.notes[-1][1])
@@ -2528,7 +2589,7 @@ class AppTests(unittest.TestCase):
         self.app.store.upsert(dict(self.p_u1, address=address))
         self.u1.state = "cancelled"
         self._read(self.p_u1)
-        self.assertEqual(self.notes, [("info", "Farm Send: U1 #1: busy was cancelled")])
+        self.assertEqual(self.notes, [("info", "U1 #1: busy was cancelled")])
 
     def test_cc2_finish_is_only_claimed_at_100_percent(self):
         self.cc2.status_code = 2
@@ -2543,17 +2604,39 @@ class AppTests(unittest.TestCase):
         self.assertIn("CC1 stopped printing", self.notes[-1][1])
         self.assertIn("at 40%", self.notes[-1][1])
 
-    def test_status_event_rules(self):
+    def test_status_alert_rules(self):
         idle, printing = {"state": "idle"}, {"state": "printing", "filename": "a.gcode", "progress": 50, "errors": []}
-        self.assertIsNone(core.status_event(None, printing, "P"))
-        self.assertIsNone(core.status_event(idle, printing, "P"))
-        self.assertIsNone(core.status_event(printing, {"state": "offline"}, "P"))
-        self.assertIsNone(core.status_event(printing, {"state": "busy"}, "P"))
-        self.assertIsNone(core.status_event({"state": "error"}, {"state": "error", "state_text": "Error"}, "P"))
-        self.assertEqual(core.status_event(printing, dict(printing, errors=[205]), "P"),
-                         ("error", "P reports a problem while printing: chamber temperature sensor disconnected (code 205)"))
-        self.assertEqual(core.status_event(dict(printing, state="paused"), printing, "P"), ("info", "P resumed a"))
-        self.assertIsNone(core.status_event(dict(printing, errors=[205]), dict(printing, errors=[205]), "P"))
+        alert = core.status_alert
+        self.assertIsNone(alert(None, printing, "P"))
+        self.assertIsNone(alert(idle, printing, "P"))
+        self.assertIsNone(alert(printing, {"state": "offline"}, "P"))
+        self.assertIsNone(alert(printing, {"state": "busy"}, "P"))
+        self.assertIsNone(alert({"state": "error"}, {"state": "error", "state_text": "Error"}, "P"))
+        problem = alert(printing, dict(printing, errors=[205]), "P")
+        self.assertEqual((problem["level"], problem["text"]),
+                         ("error", "P reports a problem \u00b7 a \u00b7 50%\nChamber temperature sensor disconnected (code 205). Check the printer."))
+        self.assertEqual((alert(dict(printing, state="paused"), printing, "P")["text"]), "P resumed a")
+        self.assertIsNone(alert(dict(printing, errors=[205]), dict(printing, errors=[205]), "P"))
+
+    def test_a_pause_alert_names_the_part_shortly_the_material_and_what_to_do(self):
+        long_name = "nicolle_clip_W142.88_H39.69_nub12.8x6.4_v3_qty22_PETG_2h10m_20261214-084700.gcode"
+        printing = {"state": "printing", "filename": long_name, "progress": 61.6, "errors": [],
+                    "tools": [{"slot": 1, "type": "PLA"}, {"slot": 2, "type": "PETG", "loaded": False}]}
+        paused = dict(printing, state="paused", reason="toolhead 2 ran out of filament")
+        a = core.status_alert(printing, paused, "U1-2")
+        self.assertEqual(a["text"], "U1-2 paused \u00b7 nicolle_clip \u00b7 62%\n"
+                                    "Toolhead 2 (PETG) ran out of filament. Load filament, then resume on the printer.")
+        self.assertEqual((a["kind"], a["level"], a["part"]), ("paused", "pause", "nicolle_clip_W142.88_H39.69_nub12.8x6.4_v3_qty22"))
+        self.assertEqual(a["file"], long_name)                                     # the full names stay for the card and history
+        self.assertEqual(a["short"], "nicolle_clip")                               # what the card's band shows
+        camera = core.status_alert(printing, dict(printing, state="paused", reason="camera saw a dirty bed"), "U1-2")
+        self.assertIn("Camera saw a dirty bed. Check the bed, then resume", camera["text"])
+        stopped = core.status_alert(printing, {"state": "error", "state_text": "Error: MCU shutdown"}, "U1-2")
+        self.assertEqual(stopped["level"], "error")
+        self.assertEqual(core.short_part("Pool_Drain_2in_8in_rect_chamfered_v26"), "Pool_Drain")
+        self.assertEqual(core.short_part("Bracket"), "Bracket")
+        self.assertEqual(core.short_part("A" * 40), "A" * 27 + "\u2026")
+        self.assertEqual(core.short_part("ab_12mm"), "ab_12mm")                    # too little left before the size: not cut
 
     def test_debug_log_records_a_real_send_without_the_customers_name(self):
         self.app.handle({"command": "set_debug", "on": True})
@@ -4010,6 +4093,41 @@ class PanelDialogTests(unittest.TestCase):
         (message,) = self._sent("send")
         self.assertEqual(message["rolls"], {"5": 1})
 
+
+    def test_a_pause_shows_as_an_orange_band_and_show_printer_opens_its_card(self):
+        self.u1.state = "printing"
+        self._poll(self.p_u1)
+        self.u1.state, self.u1.exception = "paused", {"id": 523, "index": 0, "code": 0, "message": "runout", "level": 2}
+        self._poll(self.p_u1)
+        self.page.evaluate("window.__recv({command: 'focus', id: 'nobody'})")          # an unknown printer: nothing breaks
+        self._show_state()
+        band = self.page.locator("[data-card='%s'] .alert.lv-pause" % self.p_u1["id"])
+        self.assertEqual(band.count(), 1)
+        self.assertIn("Paused", band.inner_text())
+        self.assertIn("Load filament, then resume on the printer.", band.inner_text())
+        self.page.click("[data-tab='upkeep']")
+        self.page.evaluate("m => window.__recv(m)", {"command": "focus", "id": self.p_u1["id"]})
+        self.assertTrue(self.page.locator("#tab-printers").is_visible())               # back on the Printers tab
+        self.assertEqual(self.page.locator("[data-card='%s'].flash" % self.p_u1["id"]).count(), 1)
+
+    def test_history_dialog_lists_and_filters_what_happened(self):
+        self.u1.state = "printing"
+        self._poll(self.p_u1)
+        self.u1.state = "paused"
+        self._poll(self.p_u1)
+        self.u1.state = "printing"
+        self._poll(self.p_u1)
+        self._show_state()
+        self.page.click("#btn-history")
+        self.assertEqual(len(self._sent("history")), 1)
+        self.app.handle({"command": "history"})
+        shown = [post for post in self.posts if post.get("command") == "history"][-1]
+        self.page.evaluate("m => window.__recv(m)", json.loads(json.dumps(shown)))
+        self.assertEqual(self.page.locator("#dialog .hist-row").count(), 2)
+        self.assertIn("paused", self.page.locator("#dialog").inner_text())
+        self.page.select_option("#h-only", "alerts")
+        self.assertEqual(self.page.locator("#dialog .hist-row").count(), 1)
+        self.page.click("#h-close")
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

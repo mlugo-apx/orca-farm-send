@@ -1826,38 +1826,96 @@ def part_name(filename):
     return ours or name
 
 
-def status_event(before, now, name):
-    """What changed on a printer between two status reads that is worth telling the user.
+def short_part(name, limit=28):
+    """A part name short enough for a two-line alert: cut before the first size or count in it
+    ("nicolle_clip_W142.88_H39.69_nub12.8x6.4_v3_qty22" -> "nicolle_clip"), else cut at limit."""
+    name = str(name or "")
+    cut = re.search(r"_(?=[A-Za-z]{0,4}\d)", name)
+    if cut and cut.start() >= 4:
+        name = name[:cut.start()]
+    return name if len(name) <= limit else name[:limit - 1].rstrip("_ -") + "\u2026"
 
-    before: the last status seen in a watched state, or None on the first read. Returns
-    (level, text) or None. "Offline" and "busy" reads are skipped by the caller, so a print that
-    ends while the network blips is still reported from the last "printing" read."""
+
+def _with_material(reason, tools):
+    """Name what a toolhead holds: "toolhead 2 ran out" -> "toolhead 2 (PETG) ran out"."""
+    found = re.search(r"toolhead (\d)", reason or "")
+    if not found:
+        return reason
+    slot = int(found.group(1))
+    tool = next((t for t in tools or [] if t.get("slot") == slot), None)
+    material = str((tool or {}).get("type") or "").strip()     # also after a runout: what to load
+    return reason[:found.end()] + (" (%s)" % material if material else "") + reason[found.end():]
+
+
+ALERT_ADVICE = (("ran out", "Load filament, then resume on the printer."),
+                ("tangled", "Free the filament, then resume on the printer."),
+                ("spaghetti", "Look at the print: resume or cancel it on the printer."),
+                ("dirty bed", "Check the bed, then resume on the printer."),
+                ("residue", "Check the bed, then resume on the printer."),
+                ("dirty nozzle", "Check the nozzle, then resume on the printer."),
+                ("cover detached", "Close the toolhead cover, then resume on the printer."))
+
+
+def alert_advice(kind, reason):
+    """What to do about a pause or an error, in a few words."""
+    if kind not in ("paused", "error", "problem"):
+        return ""
+    for words, advice in ALERT_ADVICE:
+        if words in (reason or "").lower():
+            return advice
+    return "Check the printer, then resume on it." if kind == "paused" else "Check the printer."
+
+
+def status_alert(before, now, name):
+    """What changed on a printer between two status reads that is worth telling the user, or None.
+
+    before: the last status seen in a watched state, or None on the first read. "Offline" and "busy" reads
+    are skipped by the caller, so a print that ends while the network blips is still reported from the
+    last "printing" read. Returns {kind, level, part, file, reason, advice, progress, text}: text is one or
+    two lines (Orca shows two). level: error (red), pause (orange: the printer waits for you), info."""
     if not before or now.get("state") not in WATCHED_STATES:
         return None
     was, state = before.get("state"), now.get("state")
-    job = part_name(before.get("filename") or now.get("filename")) or "its print"
-    reason = now.get("reason") or ""
+    filename = before.get("filename") or now.get("filename") or ""
+    full = part_name(filename) or "its print"
+    part = short_part(full) if filename else full
+    reason = _with_material(now.get("reason") or "", now.get("tools") or before.get("tools"))
+    progress = before.get("progress") if state == "idle" else (now.get("progress") if now.get("progress") is not None else before.get("progress"))
+    pct = (" \u00b7 %d%%" % round(progress)) if isinstance(progress, (int, float)) and not isinstance(progress, bool) else ""
+    kind = None
     if state == "error" and was != "error":
-        return "error", "%s stopped with an error: %s" % (name, reason or now.get("state_text") or "Error")
-    if state == "paused" and was == "printing":
-        return "error", "%s paused %s%s" % (name, job, ": " + reason if reason else "")
-    if state == "printing" and was == "paused":
+        kind, level, head = "error", "error", "%s stopped with an error \u00b7 %s" % (name, part)
+        reason = reason or now.get("state_text") or "Error"
+    elif state == "paused" and was == "printing":
+        kind, level, head = "paused", "pause", "%s paused \u00b7 %s%s" % (name, part, pct)
+    elif state == "printing" and was == "paused":
         # Orca cannot take back the pause notice (the plugin API only posts), so say that it is over.
-        return "info", "%s resumed %s" % (name, job)
-    if state == "idle" and was in ("printing", "paused"):
-        result = now.get("last_result") or ""
-        progress = before.get("progress")
+        kind, level, head = "resumed", "info", "%s resumed %s" % (name, part)
+        reason = ""
+    elif state == "idle" and was in ("printing", "paused"):
+        result, level, reason = now.get("last_result") or "", "info", ""
         if result == "cancelled":
-            return "info", "%s: %s was cancelled" % (name, job)
-        if result == "complete" or (isinstance(progress, (int, float)) and progress >= 99):
-            return "info", "%s finished %s" % (name, job)
-        # No result reported (Centauri Carbon 2) and not near the end: do not claim it finished.
-        return "info", "%s stopped printing %s at %d%%" % (name, job, progress or 0)
-    if state in ("printing", "paused"):
+            kind, head = "cancelled", "%s: %s was cancelled" % (name, part)
+        elif result == "complete" or (isinstance(progress, (int, float)) and progress >= 99):
+            kind, head = "finished", "%s finished %s" % (name, part)
+        else:
+            # No result reported (Centauri Carbon 2) and not near the end: do not claim it finished.
+            kind, head = "stopped", "%s stopped printing %s at %d%%" % (name, part, progress or 0)
+    elif state in ("printing", "paused"):
         fresh = [code for code in now.get("errors") or [] if code not in (before.get("errors") or [])]
         if fresh:
-            return "error", "%s reports a problem while printing: %s" % (name, cc2_reason(fresh))
-    return None
+            kind, level, head = "problem", "error", "%s reports a problem \u00b7 %s%s" % (name, part, pct)
+            reason = cc2_reason(fresh)
+    if kind is None:
+        return None
+    advice = alert_advice(kind, reason)
+    if kind == "paused" and not reason:
+        detail = "The printer gave no reason. " + advice
+    else:
+        detail = " ".join(x for x in ((reason[:1].upper() + reason[1:] + ".") if reason else "", advice) if x)
+    return {"kind": kind, "level": level, "part": full, "short": part, "file": os.path.basename(filename), "reason": reason,
+            "advice": advice, "progress": progress if pct else None, "head": head, "detail": detail,
+            "text": head + ("\n" + detail if detail else "")}
 
 
 def _temp(block):
@@ -3535,6 +3593,39 @@ class RunLog:
         self._save()
         return True
 
+    def paused(self, printer_id, reason="", filename="", now=None):
+        """Note a pause on the open run of this printer (the same file only). Every OrcaSlicer window
+        sees the pause; one seen within PAUSE_SAME_S with the same reason is the same pause."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._sync()
+            run = self._open_run(printer_id)
+            if run is None or run.get("result"):
+                return False
+            ours, theirs = os.path.basename(run.get("file") or ""), os.path.basename(filename or "")
+            if ours and theirs and ours != theirs:
+                return False
+            pauses = list(run.get("pauses") or [])
+            if any(p.get("reason", "") == (reason or "") and abs(float(p.get("at") or 0) - now) < PAUSE_SAME_S for p in pauses):
+                return False
+            pauses.append({"at": now, "reason": reason or "", "resumed_at": None})
+            run["pauses"] = pauses[-50:]
+            self._save()
+            return True
+
+    def resumed(self, printer_id, now=None):
+        """The open run's last pause is over."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._sync()
+            run = self._open_run(printer_id)
+            pauses = (run or {}).get("pauses") or []
+            if run is None or run.get("result") or not pauses or pauses[-1].get("resumed_at"):
+                return False
+            pauses[-1]["resumed_at"] = now
+            self._save()
+            return True
+
     def reason(self, printer_id, reason, filename=""):
         """Why the newest run of this printer stopped (failed, operator, other or None), told at Bed cleared.
         Only for a run that ended early and was this file: a print started elsewhere has no run here."""
@@ -3549,6 +3640,59 @@ class RunLog:
             run["reason"] = reason
             self._save()
             return True
+
+
+PAUSE_SAME_S = 120         # the same pause, seen by another OrcaSlicer window a few reads later
+EVENT_LOG_LIMIT = 2000     # history entries kept
+EVENT_LOG_DAYS = 180
+
+
+class EventLog:
+    """What happened at the printers, for the user to look back on: prints started, paused, resumed,
+    finished, cancelled, stopped, errors, Bed cleared, maintenance due. One file every OrcaSlicer window
+    shares, newest last. Every window reads the printers, so an entry another window wrote in the last
+    PAUSE_SAME_S seconds for the same printer, kind, file and reason is the same event and is not added again.
+    Unlike the debug log it holds names and is never meant for posting."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def _read(self):
+        try:
+            data = read_store(self.path)
+        except StoreUnreadable:
+            return None
+        events = (data or {}).get("events") if isinstance(data, dict) else None
+        return [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+
+    def entries(self):
+        return self._read() or []
+
+    def add(self, printer, kind, text, level="info", part="", filename="", reason="", progress=None, now=None):
+        now = time.time() if now is None else now
+        entry = {"at": now, "printer_id": (printer or {}).get("id", ""), "printer": (printer or {}).get("name", ""),
+                 "kind": kind, "level": level, "part": part or "", "file": os.path.basename(filename or ""),
+                 "reason": reason or "", "progress": progress, "text": text}
+        lock = _FileLock(self.path + ".lock")
+        if not lock.acquire(2):
+            return False
+        try:
+            events = self._read()
+            if events is None:
+                return False        # never write over a history that could not be read
+            for old in reversed(events):
+                if now - float(old.get("at") or 0) > PAUSE_SAME_S:
+                    break
+                if all(old.get(k) == entry[k] for k in ("printer_id", "kind", "file", "reason")):
+                    return False
+            keep_after = now - EVENT_LOG_DAYS * 86400
+            events = [e for e in events if float(e.get("at") or 0) >= keep_after] + [entry]
+            replace_private(self.path, json.dumps({"version": 1, "events": events[-EVENT_LOG_LIMIT:]}, indent=0))
+            return True
+        except OSError:
+            return False            # a history that cannot be written must never stop anything
+        finally:
+            lock.release()
 
 
 START_PENDING_S = 600      # a start sent to a printer blocks further starts there until it prints, or this long

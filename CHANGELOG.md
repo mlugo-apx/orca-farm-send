@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.4
+
+- **Clearer printer alerts.** OrcaSlicer's notices lead with the printer and a short part name ("U1-2 paused · nicolle_clip · 62%"), then the reason and what to do: "Toolhead 2 (PETG) ran out of filament. Load filament, then resume on the printer." A pause is orange (the printer waits for you), errors stay red, finished, cancelled and resumed fade. The "Farm Send:" prefix is gone from them. **Show printer** in the notice opens the panel on that printer's card.
+- **Alert band on the card.** The card shows the same alert as a colored band: what happened, the part, how far the print was, when, how long a paused printer has waited, and what to do. It goes when the printer moves on, as before.
+- **History.** A new **History** list at the bottom of the panel keeps what happened at every printer: starts and uploads from the panel, pauses with their reason, resumes, errors, finished, cancelled and stopped prints, Bed cleared and maintenance due, including prints started at the printer. Filter by printer or kind, copy as CSV. Shared by every OrcaSlicer window, an event seen by two windows is kept once.
+- **Pauses in Print history.** Each print lists its pauses, their reasons and how long it waited; the table counts pauses per printer.
+
 ## 0.6.3
 
 - **Snapmaker progress matches the printer's screen.** A Snapmaker card showed 1% as soon as a print was sent, while the printer still said 0%: Farm Send used the share of the file the printer had read, and the file's start is read before heating. It now shows the slicer's progress the printer's screen shows, and works out the time left from it. A printer that does not report it keeps the old figure. Centauri Carbon cards already showed the printer's own figure.

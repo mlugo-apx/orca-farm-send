@@ -107,6 +107,18 @@
   .clip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .noteline { display: flex; gap: 0; min-width: 0; }
   .noteline > .when { flex: none; white-space: nowrap; }
+  /* What a printer last reported that needs you (a pause, an error) or that you may want to know (finished):
+     a tinted band on its card, colored as in OrcaSlicer's own notice. */
+  .alert { margin-top: 6px; padding: 5px 8px; border-radius: 6px; border-left: 3px solid var(--fs-ok); font-size: 12px;
+           background: color-mix(in srgb, #2a9d55 10%, transparent); }
+  .alert.lv-pause, .alert.lv-warning { border-left-color: #c77700; background: color-mix(in srgb, #c77700 14%, transparent); }
+  .alert.lv-error { border-left-color: #d0392b; background: color-mix(in srgb, #d0392b 14%, transparent); }
+  .alert .head { display: flex; gap: 6px; min-width: 0; font-weight: 600; }
+  .alert.lv-pause .head, .alert.lv-warning .head { color: var(--fs-warn); } .alert.lv-error .head { color: var(--fs-err); }
+  .alert .head > .when { margin-left: auto; flex: none; white-space: nowrap; font-weight: normal; color: var(--fs-soft); }
+  .alert .advice { margin-top: 2px; }
+  .card.flash { outline: 2px solid var(--fs-info); outline-offset: 1px; }
+  .hist-row { margin-top: 6px; }
   details.old > summary { cursor: pointer; color: var(--orca-muted); font-size: 12px; }
   /* The panel's two tabs, full width under the title. */
   .seg.tabs { display: flex; margin-top: 8px; }
@@ -151,7 +163,8 @@
 <p id="empty" class="muted" style="display:none">No printers yet. Use Import to pull them from your printer presets, or Add.</p>
 
 <div class="row spread small muted" style="margin-top:14px"><button type="button" id="debug-on" class="warnbtn" style="display:none" title="The debug log is recording. Click for Settings."></button><span></span>
-  <span class="row" style="gap:12px"><button type="button" class="linkish" id="btn-runs" title="Every print this panel started, and how it ended">Print history</button>
+  <span class="row" style="gap:12px"><button type="button" class="linkish" id="btn-history" title="What happened at the printers: starts, pauses, errors, finishes, beds cleared">History</button>
+  <button type="button" class="linkish" id="btn-runs" title="Every print this panel started, and how it ended">Print history</button>
   <button type="button" class="linkish" id="btn-report" title="Suggest something, comment, or report a problem">Feedback</button></span></div>
 
 <div id="overlay"><div id="dialog"></div></div>
@@ -1303,6 +1316,21 @@
     if ($("multi-start")) $("multi-start").onclick = function () { confirmSend(chosen, true); };
   }
 
+  // The band on a card for what the printer last reported. Older notes (before 0.6.4) have only a text.
+  var NOTICE_WORD = { paused: "Paused", error: "Stopped with an error", problem: "Problem while printing", finished: "Finished",
+                      cancelled: "Cancelled", stopped: "Stopped early" };
+  function noticeHtml(n) {
+    var when = clock(new Date(n.at * 1000), false);
+    if (!n.kind) return "<div class='small noteline " + (n.level === "error" ? "err" : "ok") + "' title='" + esc(n.text + (n.file ? "\n" + n.file : "")) +
+                        "'><span class='clip'>" + esc(n.text) + "</span><span class='when'>&nbsp;\u00b7 " + when + "</span></div>";
+    var mins = Math.floor((Date.now() / 1000 - n.at) / 60);
+    if (n.kind === "paused" && mins >= 1) when += " \u00b7 " + duration(mins * 60);   // how long it has waited
+    var head = (NOTICE_WORD[n.kind] || n.kind) + (n.part ? " \u00b7 " + (n.short || n.part) : "") + (n.progress != null ? " \u00b7 " + Math.round(n.progress) + "%" : "");
+    return "<div class='alert lv-" + esc(n.level || "info") + "' role='status' title='" + esc(n.file || n.part || "") + "'>" +
+      "<div class='head'><span class='clip'>" + esc(head) + "</span><span class='when'>" + esc(when) + "</span></div>" +
+      (n.detail ? "<div class='advice'>" + esc(n.detail) + "</div>" : "") + "</div>";
+  }
+
   // Which group a printer belongs in. Nothing is hidden: the groups only order the list.
   function groupOf(p) {
     var status = state.status[p.id];
@@ -1318,7 +1346,7 @@
   }
   function slimCard(p, status) {
     var slimPct = status.state === "printing" && status.progress != null ? Math.round(status.progress) : null;
-    return "<div class='box slim card st-" + esc(status.needs_clearing ? "attention" : status.state) + "' data-expand='" + esc(p.id) + "' title='Show details'>" +
+    return "<div class='box slim card st-" + esc(status.needs_clearing ? "attention" : status.state) + "' data-card='" + esc(p.id) + "' data-expand='" + esc(p.id) + "' title='Show details'>" +
       "<div class='row spread' data-expand='" + esc(p.id) + "'><div class='row' style='min-width:0' data-expand='" + esc(p.id) + "'>" +
         "<span class='dot " + esc(status.needs_clearing ? "paused" : status.state) + "'></span><span class='card-title' data-expand='" + esc(p.id) + "'>" + esc(p.name) + "</span></div>" +
       "<div class='row' style='flex:none' data-expand='" + esc(p.id) + "'>" +
@@ -1356,12 +1384,10 @@
     }
     var details = lines;
     lines = main + (detailsOpen[p.id] ? details : "");
-    if (status.notice) lines += "<div class='small noteline " + (status.notice.level === "error" ? "err" : "ok") + "'" +
-                                " title='" + esc(status.notice.text + (status.notice.file ? "\n" + status.notice.file : "")) + "'><span class='clip'>" + esc(status.notice.text) +
-                                "</span><span class='when'>&nbsp;\u00b7 " + clock(new Date(status.notice.at * 1000), false) + "</span></div>";
+    if (status.notice) lines += noticeHtml(status.notice);
     // Why the printer paused or stopped, as it reports it; the pause note says it already when the reason came with the pause.
     if ((status.state === "paused" || status.state === "error") && status.reason &&
-        !(status.notice && status.notice.text.indexOf(status.reason) >= 0)) lines += "<div class='small err'>Why: " + esc(status.reason) + "</div>";
+        !(status.notice && (status.notice.detail || status.notice.text.indexOf(status.reason) >= 0))) lines += "<div class='small err'>Why: " + esc(status.reason) + "</div>";
     if (status.state === "offline" && status.detail) lines += "<div class='small muted'>" + esc(status.detail) + "</div>";
     var stored = state.storage[p.id];
     if (stored && stored.many) lines += "<div class='small warn'>" + stored.count + " stored files. Uploads to this printer can start failing: clean up below.</div>";
@@ -1391,7 +1417,7 @@
     var fold = !selected[p.id] && !(sending && sending.active)
       ? " data-collapse='" + esc(p.id) + "' style='cursor:pointer' title='Collapse'" : "";
     var look = status.needs_clearing ? "attention" : status.state;
-    return "<div class='box card st-" + esc(look) + "'>" +
+    return "<div class='box card st-" + esc(look) + "' data-card='" + esc(p.id) + "'>" +
       "<div class='row spread'><div class='row' style='min-width:0'>" +
         "<input type='checkbox' data-pick='" + esc(p.id) + "'" + (selected[p.id] ? " checked" : "") + " title='Select for sending to several printers'>" +
         "<span class='dot " + esc(status.needs_clearing ? "paused" : status.state) + "'" + fold + "></span>" +
@@ -1840,6 +1866,71 @@
   }
   $("btn-report").onclick = feedbackDialog;
   $("btn-runs").onclick = function () { send("runs"); };
+  $("btn-history").onclick = function () { send("history"); };
+
+  // ---- history: what happened at the printers, newest first -----------------------------------------------------------
+  var histFilter = "", histOnly = "";
+  var HIST_WORD = { started: "started", uploaded: "uploaded", paused: "paused", resumed: "resumed", error: "error", problem: "problem",
+                    finished: "finished", cancelled: "cancelled", stopped: "stopped early", cleared: "bed cleared", maintenance: "maintenance" };
+  var HIST_TONE = { started: "st-printing", uploaded: "", paused: "st-paused", resumed: "st-printing", error: "st-error", problem: "st-error",
+                    finished: "st-idle", cancelled: "st-busy", stopped: "st-busy", cleared: "", maintenance: "st-paused" };
+  function historyDialog(message) {
+    var all = message.events || [];
+    var rows = all.filter(function (e) {
+      return (!histFilter || e.printer === histFilter) &&
+             (!histOnly || (histOnly === "alerts" ? /^(paused|error|problem|stopped)$/.test(e.kind) : e.kind === histOnly));
+    });
+    var csv = "time,printer,event,part,reason,progress,file\n" + rows.map(function (e) {
+      return [e.when, e.printer, HIST_WORD[e.kind] || e.kind, e.part, e.reason, e.progress == null ? "" : Math.round(e.progress) + "%", e.file].map(function (v) {
+        return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; }).join(",");
+    }).join("\n");
+    var printers = message.printers || [];
+    var filters = "<div class='row' style='gap:8px;flex-wrap:wrap;margin-top:4px'>" +
+      (printers.length > 1 ? "<label class='small muted'>Printer <select id='h-printer'><option value=''>all</option>" + printers.map(function (n) {
+        return "<option value='" + esc(n) + "'" + (histFilter === n ? " selected" : "") + ">" + esc(n) + "</option>"; }).join("") + "</select></label>" : "") +
+      "<label class='small muted'>Show <select id='h-only'>" + [["", "everything"], ["alerts", "pauses and errors"], ["paused", "pauses"],
+        ["finished", "finished"], ["started", "started"], ["cleared", "beds cleared"], ["maintenance", "maintenance"]].map(function (o) {
+        return "<option value='" + o[0] + "'" + (histOnly === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label></div>";
+    var day = "", list = rows.map(function (e) {
+      var d = String(e.when || "").split(" ").slice(0, 2).join(" "), head = "";
+      if (d !== day) { day = d; head = "<div class='group' style='margin-top:10px'>" + esc(d) + "</div>"; }
+      var time = String(e.when || "").split(" ").slice(2).join(" ");
+      var what = (e.part || "") + (e.progress != null ? " \u00b7 " + Math.round(e.progress) + "%" : "");
+      return head + "<div class='small hist-row' title='" + esc(e.text + (e.file ? "\n" + e.file : "")) + "'><div class='row spread' style='gap:8px'>" +
+        "<span class='clip'><span class='soft'>" + esc(time) + "</span> <b>" + esc(e.printer) + "</b>" + (what ? " \u00b7 " + esc(what) : "") + "</span>" +
+        "<span class='pill " + (HIST_TONE[e.kind] || "") + "'>" + esc(HIST_WORD[e.kind] || e.kind) + "</span></div>" +
+        (e.reason ? "<div class='" + (e.level === "error" ? "err" : e.level === "pause" || e.level === "warning" ? "warn" : "soft") + "'>" + esc(e.reason) + "</div>" : "") + "</div>";
+    }).join("");
+    showDialog("<h4>History</h4>" +
+      (all.length ? filters : "<p class='small muted' style='margin:0'>Nothing yet. Starts, pauses, errors, finished prints, beds cleared and maintenance due " +
+                              "are listed here as they happen, for every printer, whoever started the print.</p>") +
+      (all.length && !rows.length ? "<p class='small muted'>Nothing of that kind.</p>" : "") + list +
+      (message.total > all.length ? "<p class='small muted'>Showing the newest " + all.length + " of " + message.total + ".</p>" : "") +
+      "<textarea id='h-text' readonly style='position:absolute;left:-9999px'>" + esc(csv) + "</textarea>" +
+      "<div class='row' style='margin-top:10px;justify-content:flex-end;gap:8px'><span id='h-note' class='small muted'></span>" +
+      "<button type='button' class='quiet' id='h-close'>Close</button>" + (rows.length ? "<button type='button' id='h-copy'>Copy as CSV</button>" : "") + "</div>");
+    if ($("h-printer")) $("h-printer").onchange = function () { histFilter = this.value; historyDialog(message); };
+    $("h-only") && ($("h-only").onchange = function () { histOnly = this.value; historyDialog(message); });
+    $("h-close").onclick = hideDialog;
+    if ($("h-copy")) $("h-copy").onclick = function () {
+      var box = $("h-text"), done = false;
+      box.focus(); box.select();
+      try { done = document.execCommand("copy"); } catch (e) { done = false; }
+      $("h-note").textContent = done ? "Copied" : "Could not copy";
+    };
+  }
+
+  // An alert's "Show printer" link in OrcaSlicer: open the Printers tab on that card.
+  function focusPrinter(id) {
+    if (!byId(id)) return;
+    tab = "printers"; expanded[id] = true; delete collapsed[id];
+    render();
+    var card = document.querySelector("[data-card='" + (window.CSS && CSS.escape ? CSS.escape(id) : id) + "']");
+    if (!card) return;
+    card.scrollIntoView({ block: "center" });
+    card.classList.add("flash");
+    setTimeout(function () { card.classList.remove("flash"); }, 2500);
+  }
   // ---- print history: what the panel started and how it ended ---------------------------------
   var runsFilter = "";
   var REASON_WORD = { failed: "failed", operator: "my mistake", other: "other reason" };
@@ -1848,22 +1939,24 @@
     var runs = runsFilter ? all.filter(function (r) { return r.printer === runsFilter; }) : all;
     var tone = { finished: "st-idle", cancelled: "st-busy", stopped: "st-busy", error: "st-error", open: "st-printing" };
     var word = { open: "printing or not seen ending" };
-    var csv = "started,printer,item,parts,of,result,reason,good,took,source\n" + all.map(function (r) {
+    var csv = "started,printer,item,parts,of,result,reason,good,took,source,pauses,paused\n" + all.map(function (r) {
       return [r.when, r.printer, r.item, r.parts == null ? "" : r.parts, r.of == null ? "" : r.of, r.result, REASON_WORD[r.reason] || "",
-              r.good == null ? "" : r.good, r.took, r.source].map(function (v) {
+              r.good == null ? "" : r.good, r.took, r.source, (r.pauses || []).join("; "), r.paused || ""].map(function (v) {
         return '"' + String(v).replace(/"/g, '""') + '"'; }).join(",");
     }).join("\n");
     // Per-printer totals as a small table, with how many of the ended prints finished.
     var table = printers.length ? "<table class='store-table small'><thead><tr><th>Printer</th><th class='num'>Started</th><th class='num'>Finished</th>" +
       "<th class='num' title='Failed, stopped with an error, or stopped with no reason given'>Failed</th>" +
       "<th class='num' title='Stopped by your own mistake or another reason (told at Bed cleared): not counted against the printer'>Not printer</th>" +
-      "<th class='num' title='Finished out of the prints that finished or failed'>Rate</th></tr></thead><tbody>" +
+      "<th class='num' title='Finished out of the prints that finished or failed'>Rate</th>" +
+      "<th class='num' title='Times a print paused: runouts, camera checks, paused by hand'>Pauses</th></tr></thead><tbody>" +
       printers.map(function (p) {
         var ended = p.finished + p.failed;
         return "<tr><td class='file'>" + esc(p.name) + "</td><td class='num'>" + p.started + "</td><td class='num'>" + p.finished + "</td>" +
                "<td class='num" + (p.failed ? " warn" : " muted") + "'>" + (p.failed || "\u2013") + "</td>" +
                "<td class='num muted'>" + (p.not_printer || "\u2013") + "</td>" +
-               "<td class='num'>" + (ended ? Math.round(100 * p.finished / ended) + "%" : "\u2013") + "</td></tr>";
+               "<td class='num'>" + (ended ? Math.round(100 * p.finished / ended) + "%" : "\u2013") + "</td>" +
+               "<td class='num" + (p.pauses ? " warn" : " muted") + "'>" + (p.pauses || "\u2013") + "</td></tr>";
       }).join("") + "</tbody></table>" : "";
     var filter = printers.length > 1 ? "<label class='small muted' style='display:block;margin-top:8px'>Show <select id='r-filter'>" +
       "<option value=''>all printers</option>" + printers.map(function (p) {
@@ -1879,7 +1972,9 @@
         "<span class='name clip' title='" + esc(r.item) + "'>" + esc(r.item) + "<span class='soft' style='font-weight:normal'>" + esc(count) + "</span></span>" +
         "<span class='pill " + (tone[r.result] || "") + "'>" + esc(word[r.result] || r.result) + (REASON_WORD[r.reason] ? " \u00b7 " + REASON_WORD[r.reason] : "") + "</span></div>" +
         "<div class='soft'>" + esc(time) + " \u00b7 " + esc(r.printer) + (r.took ? " \u00b7 " + esc(r.took) : "") +
-        (r.good == null ? "" : " \u00b7 " + esc(r.good) + " good") + "</div></div>";
+        (r.good == null ? "" : " \u00b7 " + esc(r.good) + " good") + "</div>" +
+        ((r.pauses || []).length ? "<div class='warn'>Paused " + r.pauses.length + "\u00d7" + (r.paused ? " (" + esc(r.paused) + ")" : "") + ": " + esc(r.pauses.join("; ")) + "</div>" : "") +
+        "</div>";
     }).join("");
     showDialog("<h4>Print history</h4>" +
       (all.length ? "" : "<p class='small muted' style='margin:0'>Nothing yet. Prints started from this panel are listed here, with how they ended. Prints started at the printer are not.</p>") +
@@ -1991,6 +2086,10 @@
       showPlan(message);
     } else if (message.command === "runs") {
       runsDialog(message);
+    } else if (message.command === "history") {
+      historyDialog(message);
+    } else if (message.command === "focus") {
+      focusPrinter(message.id);
     } else if (message.command === "report") {
       reportDialog(message.text || "");
     } else if (message.command === "debug_log") {

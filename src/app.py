@@ -10,10 +10,10 @@ import threading
 import time
 import uuid
 
-from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
+from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, EventLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, MaintenanceLog, MAINTENANCE_FILE, maint_entry, maint_hours_s, maint_count,
                   maint_task_state, clean_tasks, maint_catalog, maint_log_done, maint_log_outcome, outcome_stats, outcome_reason, can_start, job_filename, make_client, model_key, model_matches,
-                  parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_event, strip_model_suffix, validate_printer, part_name)
+                  parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_alert, strip_model_suffix, validate_printer, part_name)
 # BUNDLE-STRIP-END
 
 SLICE_DIR = "slices"
@@ -154,7 +154,7 @@ def roll_plan(filaments, wanted, tools, any_color, word="roll"):
 
 class FarmApp:
     def __init__(self, storage_dir, post, notify=None, preset_dirs=(), default_name=None, spawn=None,
-                 read_presets=None, apply_presets=None, list_presets=None, window_id=None):
+                 read_presets=None, apply_presets=None, list_presets=None, window_id=None, notify_printer=None):
         self.store = PrinterStore(os.path.join(storage_dir, STORE_FILE))
         set_shared_dir(storage_dir)   # every OrcaSlicer window shares one client slot per CC2
         self.storage_dir = storage_dir
@@ -165,6 +165,7 @@ class FarmApp:
         self.beds = BedLog(os.path.join(storage_dir, "farm_send_beds.json"))
         self.orders = OrderBook(os.path.join(storage_dir, "farm_send_orders.json"))
         self.runs = RunLog(os.path.join(storage_dir, "farm_send_runs.json"))
+        self.events = EventLog(os.path.join(storage_dir, "farm_send_events.json"))
         self.starts = StartLog(os.path.join(storage_dir, "farm_send_starts.json"))
         # The printer's own id of its newest job when its bed was last known clear (Snapmaker U1 for now).
         self.bed_jobs = BedLog(os.path.join(storage_dir, "farm_send_bed_jobs.json"))
@@ -176,6 +177,9 @@ class FarmApp:
         self._storage_busy = set()
         self._post = post
         self._notify = notify or (lambda level, text: None)
+        # An alert about one printer: OrcaSlicer adds a "Show printer" link to it when the shell can.
+        self._notify_printer = notify_printer or (lambda level, text, printer_id: self._notify(level, text))
+        self._focus = None        # (printer id, when): a card to show once the panel has loaded
         self.preset_dirs = list(preset_dirs)
         # list_presets() returns the printer presets OrcaSlicer has loaded right now, each as a dict
         # of its settings. UI thread only. When given, Import uses it instead of reading files.
@@ -937,6 +941,25 @@ class FarmApp:
         self.refresh_current()
         self.post_state()
         self.poll(force=True)
+        focus, self._focus = self._focus, None
+        if focus and time.time() - focus[1] < 60:
+            self.post({"command": "focus", "id": focus[0]})   # the panel was opened by an alert's link
+
+    def focus(self, printer_id):
+        """Show this printer's card: an alert's "Show printer" link. The panel may still be loading, so
+        it is told again when it says it is ready."""
+        self._focus = (printer_id, time.time())
+        self.post({"command": "focus", "id": printer_id})
+
+    def _cmd_history(self, message):
+        """The history log, newest first, with the printers in it for the filter."""
+        events = self.events.entries()
+        rows = [{"at": e.get("at"), "when": time.strftime("%b %d %H:%M", time.localtime(float(e.get("at") or 0))),
+                 "printer": e.get("printer", ""), "kind": e.get("kind", ""), "level": e.get("level", "info"),
+                 "part": e.get("part", ""), "file": e.get("file", ""), "reason": e.get("reason", ""),
+                 "progress": e.get("progress"), "text": e.get("text", "")} for e in reversed(events[-1000:])]
+        self.post({"command": "history", "events": rows, "total": len(events),
+                   "printers": sorted({r["printer"] for r in rows if r["printer"]})})
 
     def _cmd_poll(self, message):
         if self.refresh_current():
@@ -1028,10 +1051,14 @@ class FarmApp:
                          "printer": run.get("printer", ""), "item": strip_model_suffix(run.get("item") or "") or part_name(run.get("file", "")),
                          "parts": run.get("kept") or run.get("parts"), "of": run.get("parts") if run.get("kept") else None,
                          "result": run.get("result") or "open", "good": run.get("good"), "reason": run.get("reason"),
-                         "took": _short_duration(took) if took else "", "source": run.get("source", "")})
+                         "took": _short_duration(took) if took else "", "source": run.get("source", ""),
+                         "pauses": [p.get("reason") or "no reason given" for p in run.get("pauses") or []],
+                         "paused": _short_duration(sum(max(0.0, float(p.get("resumed_at") or run.get("ended_at") or time.time()) - float(p.get("at") or 0))
+                                                      for p in run.get("pauses") or [])) if run.get("pauses") else ""})
         for run in self.runs.runs:
-            row = totals.setdefault(run.get("printer") or "?", {"started": 0, "finished": 0, "failed": 0, "not_printer": 0})
+            row = totals.setdefault(run.get("printer") or "?", {"started": 0, "finished": 0, "failed": 0, "not_printer": 0, "pauses": 0})
             row["started"] += 1
+            row["pauses"] += len(run.get("pauses") or [])
             if run.get("result") == "finished":
                 row["finished"] += 1
             elif run.get("result") in ("cancelled", "error", "stopped"):
@@ -1081,6 +1108,9 @@ class FarmApp:
             maint_log_outcome(entry, ended, reason, ended_file)
             return entry
         noted = self.maint.change(printer_id, note)
+        why = {"failed": "the print failed", "operator": "my mistake", "other": "other reason"}.get(outcome_reason(ended, reason) or "", "")
+        self.events.add(printer, "cleared", "%s: bed cleared%s" % (printer.get("name", ""), (", " + why) if why else ""),
+                        part=part_name(ended_file) if ended_file else "", filename=ended_file, reason=why)
         if ended in ("cancelled", "stopped", "error"):
             self.runs.reason(printer_id, outcome_reason(ended, reason), ended_file)
         if noted is not None:
@@ -1408,6 +1438,7 @@ class FarmApp:
                 self._set_send(printer_id, False, "Uploaded %s%s" % (label, ", not started: %s" % unfit if unfit else ""),
                                ok=True, file=remote, warn=bool(unfit))
                 self._notify("info", "Farm Send: uploaded %s to %s" % (label, name))
+                self.events.add(printer, "uploaded", "%s: uploaded %s" % (name, label), part=label, filename=remote)
                 return
             if cancel.is_set():
                 raise FarmError("Cancelled after upload. The file is on the printer but was not started.")
@@ -1468,6 +1499,7 @@ class FarmApp:
             succeeded = True
             self._set_send(printer_id, False, "Started %s%s" % (label, note), ok=True, started=True, file=remote)
             self._notify("info", "Farm Send: %s started printing %s" % (name, label))
+            self.events.add(printer, "started", "%s started printing %s" % (name, label), part=label, filename=remote)
         except FarmError as error:
             text = str(error)
             # A printer's own refusal, or a check before the request, means nothing started. A part-skip
@@ -2256,6 +2288,8 @@ class FarmApp:
             self.post({"command": "maintenance", "id": printer_id, "maintenance": self._maint_view(printer, entry)})
         for name in due_now:
             self._notify("warning", "Farm Send: %s maintenance due: %s" % (printer.get("name") or "Printer", name))
+            self.events.add(printer, "maintenance", "%s maintenance due: %s" % (printer.get("name") or "Printer", name),
+                            level="warning", reason=name)
 
     def _maint_view(self, printer, entry=None):
         """What the panel shows for one printer. Hours are print hours."""
@@ -2586,7 +2620,7 @@ class FarmApp:
             event = None
             if status.get("state") in WATCHED_STATES:
                 name = (self.store.get(printer_id) or printer).get("name") or "Printer"
-                event = status_event(self._watched.get(printer_id), status, name)
+                event = status_alert(self._watched.get(printer_id), status, name)
                 # A resume is told in Orca only: on the card it would sit for the rest of the print, and the
                 # pause note it answers is cleared below.
                 resumed = (self._watched.get(printer_id) or {}).get("state") == "paused" and status["state"] == "printing"
@@ -2596,7 +2630,9 @@ class FarmApp:
                 note = self.notices.get(printer_id)
                 if event and not resumed:
                     notes_changed = True
-                    self.notices[printer_id] = {"level": event[0], "text": event[1], "at": status["checked_at"],
+                    self.notices[printer_id] = {"level": event["level"], "text": event["head"], "detail": event["detail"],
+                                                "kind": event["kind"], "reason": event["reason"], "advice": event["advice"],
+                                                "progress": event["progress"], "part": event["part"], "short": event["short"], "at": status["checked_at"],
                                                 "file": os.path.basename(ended_file or status.get("filename") or ""),
                                                 "state": status["state"]}
                 elif note and note["state"] != status["state"] and status["state"] in ("idle", "printing"):
@@ -2661,5 +2697,12 @@ class FarmApp:
         if ended:
             self.runs.end(printer_id, ended, ended_file)
         if event:
-            self._notify(event[0], "Farm Send: %s" % event[1])
+            self.events.add(printer, event["kind"], event["text"].replace("\n", ". ", 1).rstrip(".") + ("." if event["detail"] else ""),
+                            level=event["level"], part=event["part"], filename=event["file"], reason=event["reason"],
+                            progress=event["progress"])
+            if event["kind"] == "paused":
+                self.runs.paused(printer_id, event["reason"], event["file"])
+            elif event["kind"] == "resumed":
+                self.runs.resumed(printer_id)
+            self._notify_printer(event["level"], event["text"], printer_id)
         self.post({"command": "status", "id": printer_id, "status": status})

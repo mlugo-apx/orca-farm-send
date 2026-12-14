@@ -99,7 +99,7 @@ class FarmSend(orca.script.ScriptPluginCapabilityBase):
             self.pool = WorkerPool()
         if self.app is None:
             storage = orca.host.plugin.storage()
-            self.app = FarmApp(storage, self._post, self._notify, (), self._default_name,
+            self.app = FarmApp(storage, self._post, self._notify, (), self._default_name, notify_printer=self._notify_printer,
                                read_presets=self._read_presets, apply_presets=self._apply_presets,
                                list_presets=self._list_printer_presets, spawn=self.pool.submit,
                                window_id=_window_id())
@@ -110,13 +110,34 @@ class FarmSend(orca.script.ScriptPluginCapabilityBase):
         if panel is not None:
             panel.post(message)
 
-    def _notify(self, level, text):
+    def _level(self, level):
         levels = orca.host.ui.NotificationLevel
-        # A warning (maintenance due) stays until it is closed, like an error; anything else fades.
-        kind = {"error": levels.ErrorNotificationLevel, "warning": levels.WarningNotificationLevel}.get(
-            level, levels.RegularNotificationLevel)
+        # Red for errors; solid orange for a printer that paused and waits for you; a warning (maintenance
+        # due) stays until it is closed, like those two; anything else fades.
+        return {"error": levels.ErrorNotificationLevel,
+                "pause": getattr(levels, "SeriousWarningNotificationLevel", levels.WarningNotificationLevel),
+                "warning": levels.WarningNotificationLevel}.get(level, levels.RegularNotificationLevel)
+
+    def _notify(self, level, text):
         try:
-            orca.host.ui.push_notification(kind, text)
+            orca.host.ui.push_notification(self._level(level), text)
+        except Exception:
+            pass
+
+    def _notify_printer(self, level, text, printer_id):
+        """An alert about one printer, with a "Show printer" link that opens the panel on its card."""
+        def show():
+            try:
+                self.execute()
+                if self.app is not None:
+                    self.app.focus(printer_id)
+            except Exception:
+                pass
+            return True         # the link was used: close the notice
+        try:
+            orca.host.ui.push_notification(self._level(level), text, "Show printer", show)
+        except TypeError:
+            self._notify(level, text)       # an OrcaSlicer without notification links
         except Exception:
             pass
 
