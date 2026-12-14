@@ -1909,6 +1909,9 @@ def status_alert(before, now, name):
     if kind is None:
         return None
     advice = alert_advice(kind, reason)
+    if kind in ("finished", "cancelled", "resumed"):
+        # The last read before the end is often 99%: a finished print showing "99%" looks stuck.
+        progress, pct = None, ""
     if kind == "paused" and not reason:
         detail = "The printer gave no reason. " + advice
     else:

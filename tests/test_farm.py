@@ -2616,6 +2616,11 @@ class AppTests(unittest.TestCase):
         self.assertEqual((problem["level"], problem["text"]),
                          ("error", "P reports a problem \u00b7 a \u00b7 50%\nChamber temperature sensor disconnected (code 205). Check the printer."))
         self.assertEqual((alert(dict(printing, state="paused"), printing, "P")["text"]), "P resumed a")
+        # CC2-1 on 2026-12-14: the last read before the end said 99%, and the card showed "Finished · 99%".
+        done = alert(dict(printing, progress=99.0), {"state": "idle", "last_result": ""}, "P")
+        self.assertEqual((done["kind"], done["progress"], done["text"]), ("finished", None, "P finished a"))
+        early = alert(dict(printing, progress=42.0), {"state": "idle", "last_result": ""}, "P")
+        self.assertEqual((early["kind"], early["progress"]), ("stopped", 42.0))
         self.assertIsNone(alert(dict(printing, errors=[205]), dict(printing, errors=[205]), "P"))
 
     def test_a_pause_alert_names_the_part_shortly_the_material_and_what_to_do(self):

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.5
+
+- **A finished print no longer shows "99%".** The card's alert band and History showed how far the print was for every alert, and the last read before a print ends is often 99%, so a finished print looked stuck at 99%. The percent now shows only for pauses, errors and prints that stopped early.
+
 ## 0.6.4
 
 - **Clearer printer alerts.** OrcaSlicer's notices lead with the printer and a short part name ("U1-2 paused · nicolle_clip · 62%"), then the reason and what to do: "Toolhead 2 (PETG) ran out of filament. Load filament, then resume on the printer." A pause is orange (the printer waits for you), errors stay red, finished, cancelled and resumed fade. The "Farm Send:" prefix is gone from them. **Show printer** in the notice opens the panel on that printer's card.
