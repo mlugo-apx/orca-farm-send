@@ -91,9 +91,13 @@
   label.field input, label.field select { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; }
   #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: flex-start; justify-content: center; padding-top: 30px; }
   #overlay.show { display: flex; }
-  #dialog { background: var(--orca-bg); color: var(--orca-fg); border: 1px solid var(--orca-border); border-radius: 8px;
-            padding: 14px; width: calc(100% - 44px); max-width: 360px; max-height: calc(100% - 60px); overflow: auto; }
-  #dialog h4 { margin: 0 0 8px; font-size: 14px; }
+  #dialog { position: relative; display: flex; flex-direction: column; background: var(--orca-bg); color: var(--orca-fg);
+            border: 1px solid var(--orca-border); border-radius: 8px;
+            width: calc(100% - 44px); max-width: 360px; max-height: calc(100% - 60px); overflow: hidden; }
+  #dlg-body { padding: 14px; overflow: auto; min-height: 0; }
+  #dlg-x { position: absolute; top: 6px; right: 6px; z-index: 1; width: 26px; height: 26px; padding: 0; border-radius: 50%;
+           font-size: 17px; line-height: 1; background: var(--orca-bg); }
+  #dialog h4 { margin: 0 0 8px; padding-right: 26px; font-size: 14px; }
   .dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; flex-wrap: wrap; }
   .check { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
   .check input { margin: 0; }
@@ -340,7 +344,17 @@
   }
 
   // ---- dialogs -----------------------------------------------------------------------------
-  function showDialog(html) { $("dialog").innerHTML = html; $("overlay").className = "show"; }
+  // Every popup gets a × in its top corner that stays put while the popup scrolls (long History and Print
+  // history lists), and Escape does the same. Both act like the popup's own Cancel/Close button when it has one.
+  function showDialog(html) {
+    $("dialog").innerHTML = "<button type='button' class='quiet' id='dlg-x' title='Close' aria-label='Close'>\u00d7</button>" +
+      "<div id='dlg-body'>" + html + "</div>";
+    $("dlg-x").onclick = closeDialog;
+    $("overlay").className = "show";
+  }
+  function closeDialog() {
+    if ($("dlg-cancel")) $("dlg-cancel").click(); else hideDialog();   // Cancel can mean "back" (maintenance edit)
+  }
   function hideDialog() { $("overlay").className = ""; $("dialog").innerHTML = ""; }
   // The "newer version installed" pill: a click shows how to load it.
   var newerInfo = null;
@@ -2044,7 +2058,10 @@
   }
   $("btn-addmenu").onclick = function (event) { event.stopPropagation(); showAddMenu($("add-menu").className.indexOf("show") < 0); };
   document.addEventListener("click", function (event) { if (!$("add-menu").contains(event.target)) showAddMenu(false); });
-  document.addEventListener("keydown", function (event) { if (event.key === "Escape") showAddMenu(false); });
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    if ($("overlay").className === "show") closeDialog(); else showAddMenu(false);
+  });
   $("add-menu").addEventListener("click", function () { showAddMenu(false); });
   $("debug-on").onclick = settingsDialog;
   $("debug-on").onkeydown = function (event) { if (event.key === "Enter" || event.key === " ") settingsDialog(); };

@@ -2604,6 +2604,29 @@ class AppTests(unittest.TestCase):
         self.assertIn("CC1 stopped printing", self.notes[-1][1])
         self.assertIn("at 40%", self.notes[-1][1])
 
+    def test_bed_flags_survive_writes_at_the_same_time(self):
+        # 2026-12-14: a status read and a send (or two OrcaSlicer windows) each wrote back an older copy, and a
+        # "clear the bed first" flag vanished; LibraryTests' part-count test failed once from it.
+        path = os.path.join(self.folder.name, "race_beds.json")
+        logs = [core.BedLog(path), core.BedLog(path)]
+        def run(log, prefix):
+            for i in range(60):
+                log.set("%s%d" % (prefix, i), True)
+        threads = [threading.Thread(target=run, args=(log, prefix)) for log, prefix in ((logs[0], "a"), (logs[0], "b"), (logs[1], "c"))]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        fresh = core.BedLog(path)
+        self.assertEqual([k for p in "abc" for k in ["%s%d" % (p, i) for i in range(60)] if fresh.get(k) is not True], [])
+
+    def test_print_history_keeps_what_two_windows_wrote_at_the_same_time(self):
+        path = os.path.join(self.folder.name, "race_runs.json")
+        logs = [core.RunLog(path), core.RunLog(path)]
+        def run(log, prefix):
+            for i in range(40):
+                log.start({"id": "%s%d" % (prefix, i), "name": "P"}, "f.gcode")
+        threads = [threading.Thread(target=run, args=(log, prefix)) for log, prefix in ((logs[0], "a"), (logs[1], "b"))]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        self.assertEqual(len(core.RunLog(path).runs), 80)
+
     def test_status_alert_rules(self):
         idle, printing = {"state": "idle"}, {"state": "printing", "filename": "a.gcode", "progress": 50, "errors": []}
         alert = core.status_alert
@@ -4133,6 +4156,25 @@ class PanelDialogTests(unittest.TestCase):
         self.page.select_option("#h-only", "alerts")
         self.assertEqual(self.page.locator("#dialog .hist-row").count(), 1)
         self.page.click("#h-close")
+
+    def test_a_long_popup_closes_from_the_x_at_the_top_and_with_escape(self):
+        rows = [{"at": 1765700000 + i, "printer": "U1-1", "kind": "finished", "when": "12-14 10:00",
+                 "level": "info", "text": "Finished part %d" % i, "part": "part %d" % i} for i in range(200)]
+        message = {"command": "history", "events": rows, "printers": ["U1-1"]}
+        self.page.evaluate("m => window.__recv(m)", message)
+        self.assertEqual(self.page.locator("#dialog .hist-row").count(), 200)
+        self.page.evaluate("document.getElementById('dlg-body').scrollTop = 1e9")   # scrolled to the bottom
+        box, view = self.page.locator("#dlg-x").bounding_box(), self.page.locator("#dialog").bounding_box()
+        self.assertLess(box["y"], view["y"] + 20)                                     # the × is still at the top
+        self.page.click("#dlg-x")
+        self.assertFalse(self.page.locator("#overlay").is_visible())
+        self.page.evaluate("m => window.__recv(m)", message)
+        self.page.keyboard.press("Escape")
+        self.assertFalse(self.page.locator("#overlay").is_visible())
+        self.page.evaluate("m => window.__recv(m)", {"command": "runs", "rows": [], "totals": {}})
+        self.assertEqual(self.page.locator("#dlg-x").count(), 1)                      # Print history has it too
+        self.page.click("#dlg-x")
+        self.assertFalse(self.page.locator("#overlay").is_visible())
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

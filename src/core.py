@@ -10,6 +10,7 @@ import re
 import socket
 import struct
 import sys
+import contextlib
 import threading
 import time
 import urllib.parse
@@ -3522,6 +3523,20 @@ class RunLog:
         with self._lock:
             self._sync()
 
+    @contextlib.contextmanager
+    def _writing(self):
+        """A change, made on the file as it is now under an OS file lock: every OrcaSlicer window writes
+        endings and pauses, and one window's older copy must not wipe another's change (2026-12-14)."""
+        with self._lock:
+            lock = _FileLock(self.path + ".lock")
+            locked = lock.acquire(2)
+            try:
+                self._stamp = None
+                yield
+            finally:
+                if locked:
+                    lock.release()
+
     def _sync(self):
         stamp = file_stamp(self.path)
         if stamp == self._stamp:
@@ -3550,7 +3565,7 @@ class RunLog:
             pass                    # a history that cannot be written must never stop a print
 
     def start(self, printer, filename, item="", parts=None, kept=None, source="sliced", toolhead=None):
-        with self._lock:
+        with self._writing():
             return self._start(printer, filename, item, parts, kept, source, toolhead)
 
     def _start(self, printer, filename, item, parts, kept, source, toolhead):
@@ -3568,7 +3583,7 @@ class RunLog:
 
     def end(self, printer_id, result, filename=""):
         """Close the newest run of this printer if it is still open and was this file."""
-        with self._lock:
+        with self._writing():
             return self._end(printer_id, result, filename)
 
     def _end(self, printer_id, result, filename):
@@ -3584,7 +3599,7 @@ class RunLog:
         return True
 
     def good(self, printer_id, count):
-        with self._lock:
+        with self._writing():
             return self._good(printer_id, count)
 
     def _good(self, printer_id, count):
@@ -3600,7 +3615,7 @@ class RunLog:
         """Note a pause on the open run of this printer (the same file only). Every OrcaSlicer window
         sees the pause; one seen within PAUSE_SAME_S with the same reason is the same pause."""
         now = time.time() if now is None else now
-        with self._lock:
+        with self._writing():
             self._sync()
             run = self._open_run(printer_id)
             if run is None or run.get("result"):
@@ -3619,7 +3634,7 @@ class RunLog:
     def resumed(self, printer_id, now=None):
         """The open run's last pause is over."""
         now = time.time() if now is None else now
-        with self._lock:
+        with self._writing():
             self._sync()
             run = self._open_run(printer_id)
             pauses = (run or {}).get("pauses") or []
@@ -3632,7 +3647,7 @@ class RunLog:
     def reason(self, printer_id, reason, filename=""):
         """Why the newest run of this printer stopped (failed, operator, other or None), told at Bed cleared.
         Only for a run that ended early and was this file: a print started elsewhere has no run here."""
-        with self._lock:
+        with self._writing():
             self._sync()
             run = self._open_run(printer_id)
             if run is None or run.get("result") not in ("cancelled", "stopped", "error") or "reason" in run:
@@ -3801,10 +3816,15 @@ class BedLog:
 
     beds: True = clear the bed first, False = the user said it is clear, absent = never seen.
     cleanups: the time old files were last removed automatically.
-    bed jobs: the printer's own id of its newest job when its bed was last known clear (a string)."""
+    bed jobs: the printer's own id of its newest job when its bed was last known clear (a string).
+
+    A change is read, made and written under a thread lock and an OS file lock, from the file as it is
+    then. Without them a status read and a send in one window, or two windows, each wrote back their
+    older copy and lost the other's change: a "clear the bed first" flag could vanish (2026-12-14)."""
 
     def __init__(self, path):
         self.path, self._stamp, self._beds = path, None, {}
+        self._lock = threading.RLock()
 
     def _load(self):
         try:
@@ -3826,20 +3846,34 @@ class BedLog:
             pass
 
     def get(self, printer_id):
-        self._load()
-        return self._beds.get(printer_id)
+        with self._lock:
+            self._load()
+            return self._beds.get(printer_id)
+
+    def _change(self, change):
+        """Run change(values) on the values as the file holds them now; it returns True to save."""
+        with self._lock:
+            lock = _FileLock(self.path + ".lock")
+            locked = lock.acquire(2)        # a window that cannot get it in 2 s still saves its own change
+            try:
+                self._stamp = None          # read afresh: another window may have written since
+                self._load()
+                if change(self._beds):
+                    self._write()
+            finally:
+                if locked:
+                    lock.release()
 
     def set(self, printer_id, needs_clearing):
-        self._load()
-        if printer_id in self._beds and self._beds[printer_id] == needs_clearing:
-            return
-        self._beds[printer_id] = needs_clearing
-        self._write()
+        def change(values):
+            if printer_id in values and values[printer_id] == needs_clearing:
+                return False
+            values[printer_id] = needs_clearing
+            return True
+        self._change(change)
 
     def forget(self, printer_id):
-        self._load()
-        if self._beds.pop(printer_id, None) is not None:
-            self._write()
+        self._change(lambda values: values.pop(printer_id, None) is not None)
 
     def _write(self):
         try:

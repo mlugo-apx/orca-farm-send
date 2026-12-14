@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.6
+
+- **"Clear the bed first" can no longer be lost.** The flag that holds a printer until you click **Bed cleared** was saved without a lock. When a status read and a send in one OrcaSlicer window, or two windows, saved at the same moment, one could write back an older copy and wipe the other's flag, and Farm Send could then start a print on a bed that still held parts. Found through a test that failed once; in a stress test about half of the flags written at the same time were lost. Changes are now made under a lock on the file as it is at that moment. The same fix covers each printer's last-job record and last cleanup time.
+- **Close a popup from the top.** Every popup now has a **×** in its top corner that stays in place while you scroll, so long lists such as History and Print history no longer need scrolling to the bottom to close. **Escape** closes a popup too.
+- **Print history keeps every entry when two windows write at once.** Every window records endings and, since 0.6.4, pauses; one window's older copy could overwrite another's entry. It is now written under the same kind of lock.
+
 ## 0.6.5
 
 - **A finished print no longer shows "99%".** The card's alert band and History showed how far the print was for every alert, and the last read before a print ends is often 99%, so a finished print looked stuck at 99%. The percent now shows only for pauses, errors and prints that stopped early.
