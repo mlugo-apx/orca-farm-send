@@ -204,9 +204,9 @@ The **Maintenance** tab (next to **Printers**, with a red count when something i
 
 Kept in `farm_send_maintenance.json` in the plugin's storage folder, shared by every OrcaSlicer window.
 
-## History
+## Event log
 
-**History** at the bottom of the panel lists what happened at the printers, newest first: prints started or uploaded from the panel, pauses with their reason, resumes, errors, finished, cancelled and stopped prints, **Bed cleared** (with the reason you gave) and maintenance due. Unlike Print history it includes prints started at the printer, as long as an OrcaSlicer window with the panel open saw them. Menus show one printer, or only pauses and errors, finished prints and so on; **Copy as CSV** copies what is shown. It is kept in `farm_send_events.json` in the plugin's storage folder (newest 2000 entries, 180 days), shared by every OrcaSlicer window; an event two windows both saw is kept once. It is not the debug log: it holds printer and part names and stays on your computer.
+**Event log** at the bottom of the panel lists what happened at the printers, newest first: prints started or uploaded from the panel, pauses with their reason, resumes, errors, finished, cancelled and stopped prints, **Bed cleared** (with the reason you gave) and maintenance due. Unlike Print history it includes prints started at the printer, as long as an OrcaSlicer window with the panel open saw them. Menus show one printer, or only pauses and errors, finished prints and so on; **Copy as CSV** copies what is shown. It is kept in `farm_send_events.json` in the plugin's storage folder (newest 2000 entries, 180 days), shared by every OrcaSlicer window; an event two windows both saw is kept once. It holds printer and part names and stays on your computer. While the debug log is on, every Event log entry is also written there with the names hidden, so a problem report shows what happened alongside the printer traffic.
 
 ## Print history
 

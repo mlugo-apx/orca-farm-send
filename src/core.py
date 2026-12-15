@@ -415,6 +415,26 @@ def debug(event, text=""):
         pass
 
 
+_PRINTER_ERROR = re.compile(r"^(.*?)\s*\(error (-?\w+-\w+-\w+)\)(\.?)$", re.S)
+_PRINTER_PREFIX = re.compile(r"^(Error|Klipper): (.+?)(\.?)$", re.S)
+
+
+def debug_printer_text(text):
+    """A reason or status text for the debug log, with any wording the printer itself sent replaced by
+    its length. Farm Send's own words ("toolhead 2 ran out of filament", "filament ran out (code 1104)",
+    "Idle (last print complete)") are kept: they are what a report needs and carry nothing personal.
+    Printer firmware text (an unknown U1 exception, a Klipper error or state message) could name a macro,
+    file or folder, so, like sanitize_json does for replies, only its length and error numbers stay."""
+    text = str(text or "")
+    match = _PRINTER_ERROR.match(text)
+    if match:
+        return "printer message (%d chars) (error %s)%s" % (len(match.group(1)), match.group(2), match.group(3))
+    match = _PRINTER_PREFIX.match(text)
+    if match:
+        return "%s: printer message (%d chars)%s" % (match.group(1), len(match.group(2)), match.group(3))
+    return text
+
+
 def debug_on():
     """True when a debug sink is set; callers use it to skip building costly messages."""
     return _debug_sink is not None
@@ -3670,7 +3690,8 @@ class EventLog:
     finished, cancelled, stopped, errors, Bed cleared, maintenance due. One file every OrcaSlicer window
     shares, newest last. Every window reads the printers, so an entry another window wrote in the last
     PAUSE_SAME_S seconds for the same printer, kind, file and reason is the same event and is not added again.
-    Unlike the debug log it holds names and is never meant for posting."""
+    Unlike the debug log it holds names and is never meant for posting; each entry it keeps is also
+    written to the debug log, with names hidden, while that is on."""
 
     def __init__(self, path):
         self.path = path
@@ -3706,11 +3727,20 @@ class EventLog:
             keep_after = now - EVENT_LOG_DAYS * 86400
             events = [e for e in events if float(e.get("at") or 0) >= keep_after] + [entry]
             replace_private(self.path, json.dumps({"version": 1, "events": events[-EVENT_LOG_LIMIT:]}, indent=0))
-            return True
         except OSError:
             return False            # a history that cannot be written must never stop anything
         finally:
             lock.release()
+        # The same event goes to the debug log (when it is on), so a trouble report shows it in order with
+        # the printer traffic around it. Built from the fields, not the text: the text carries the part name,
+        # while file="..." is turned into a code and the printer name into P1, P2... by DebugLog.redact.
+        debug("event", '%s %s%s%s%s%s' % (
+            entry["printer"] or entry["printer_id"] or "-", kind,
+            (" level=%s" % level) if level and level != "info" else "",
+            (' reason="%s"' % debug_printer_text(entry["reason"])) if entry["reason"] else "",
+            (" progress=%d%%" % round(progress)) if isinstance(progress, (int, float)) else "",
+            (' file="%s"' % entry["file"]) if entry["file"] else ""))
+        return True
 
 
 START_PENDING_S = 600      # a start sent to a printer blocks further starts there until it prints, or this long

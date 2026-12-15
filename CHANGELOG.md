@@ -1,9 +1,15 @@
 # Changelog
 
+## 0.6.7
+
+- **History is now called Event log.** The footer read **History · Print history**, and the two were easy to mix up. **Event log** is the timeline of everything that happened at the printers; **Print history** is one row per print with how it ended. Same list, same file, nothing lost.
+- **Event log entries go into the debug log too.** While the debug log is on, every Event log entry (started, paused with its reason, error, finished, Bed cleared, maintenance due...) is also written there, in order with the printer traffic around it. Names are hidden as usual: printers show as P1, P2..., files as short codes, and part names are left out.
+- **Printer wording stays out of the debug log.** Reasons Farm Send words itself ("toolhead 2 ran out of filament", a CC2 error code, your Bed cleared choice) are written as they are. Text the printer itself sent, such as an unknown U1 error or a Klipper error message, is written only as its length and error numbers, because it can name a macro, file or folder. The Event log and the card still show the full message.
+
 ## 0.6.6
 
 - **"Clear the bed first" can no longer be lost.** The flag that holds a printer until you click **Bed cleared** was saved without a lock. When a status read and a send in one OrcaSlicer window, or two windows, saved at the same moment, one could write back an older copy and wipe the other's flag, and Farm Send could then start a print on a bed that still held parts. Found through a test that failed once; in a stress test about half of the flags written at the same time were lost. Changes are now made under a lock on the file as it is at that moment. The same fix covers each printer's last-job record and last cleanup time.
-- **Close a popup from the top.** Every popup now has a **×** in its top corner that stays in place while you scroll, so long lists such as History and Print history no longer need scrolling to the bottom to close. **Escape** closes a popup too.
+- **Close a popup from the top.** Every popup now has a **×** in its top corner that stays in place while you scroll, so long lists such as the Event log and Print history no longer need scrolling to the bottom to close. **Escape** closes a popup too.
 - **Print history keeps every entry when two windows write at once.** Every window records endings and, since 0.6.4, pauses; one window's older copy could overwrite another's entry. It is now written under the same kind of lock.
 
 ## 0.6.5

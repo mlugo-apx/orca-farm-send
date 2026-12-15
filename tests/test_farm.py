@@ -2666,6 +2666,17 @@ class AppTests(unittest.TestCase):
         self.assertEqual(core.short_part("A" * 40), "A" * 27 + "\u2026")
         self.assertEqual(core.short_part("ab_12mm"), "ab_12mm")                    # too little left before the size: not cut
 
+    def test_debug_log_keeps_farm_sends_own_reasons_and_hides_printer_wording(self):
+        keep = ["toolhead 2 ran out of filament", "Toolhead 2 (PETG) ran out of filament.", "camera saw a dirty bed",
+                "filament ran out (code 1104)", "Idle (warning: filament ran out (code 1104))", "Idle (last print complete)",
+                "Paused", "my mistake", ""]
+        for text in keep:
+            self.assertEqual(core.debug_printer_text(text), text)
+        self.assertEqual(core.debug_printer_text("Nozzle clog in /home/sarah/x (error 523-1-99)."),
+                         "printer message (28 chars) (error 523-1-99).")
+        self.assertEqual(core.debug_printer_text("Error: Move out of range: 410.0 3.0 0.2"), "Error: printer message (32 chars)")
+        self.assertEqual(core.debug_printer_text("Klipper: shutdown"), "Klipper: printer message (8 chars)")
+
     def test_debug_log_records_a_real_send_without_the_customers_name(self):
         self.app.handle({"command": "set_debug", "on": True})
         self.assertTrue(self.app.snapshot()["debug"]["on"])
@@ -2680,6 +2691,28 @@ class AppTests(unittest.TestCase):
         for word in ("Sarah", "Jones", "keychain", "SARAH", "abc123", "127.0.0.1", "U1 #1", "CC1"):
             self.assertNotIn(word, text, word)
         self.assertIn("P1", text)
+        # Every Event log entry is in the debug log too, names hidden: started on both printers.
+        started = [l for l in lines if " event " in l and " started" in l]
+        self.assertEqual(len(started), 2, started)
+        self.assertTrue(all(re.search(r' event P\d started file="<file-[0-9a-f]{6}\.gcode>"', l) for l in started), started)
+        self.u1.state = "paused"
+        self._read(self.p_u1)
+        paused = [l for l in self.app.debug_log.tail(2000) if " event " in l and " paused" in l]
+        self.assertEqual(len(paused), 1, paused)
+        self.assertIn("level=pause", paused[0])
+        self.assertEqual(len([e for e in self.app.events.entries() if e["kind"] in ("started", "paused")]),
+                         len(started) + len(paused))                            # one debug line per Event log entry
+        for word in ("Sarah", "Jones", "keychain", "U1 #1", "CC1"):
+            self.assertNotIn(word, "\n".join(self.app.debug_log.tail(2000)), word)
+        # A reason the printer worded itself (an exception Farm Send doesn't know) keeps only its length and numbers.
+        self.u1.state = "printing"
+        self._read(self.p_u1)
+        self.u1.state, self.u1.exception = "paused", {"id": 599, "index": 0, "code": 7, "message": "macro SARAH_PURGE failed", "level": 2}
+        self._read(self.p_u1)
+        log = "\n".join(self.app.debug_log.tail(2000))
+        self.assertNotIn("SARAH_PURGE", log)
+        self.assertIn('reason="Printer message (24 chars) (error 599-0-7)', log.replace('reason="printer', 'reason="Printer'))
+        self.assertIn("SARAH_PURGE", [e for e in self.app.events.entries() if e["kind"] == "paused"][-1]["reason"])   # the Event log keeps it
         self.app.handle({"command": "debug_log", "action": "show"})
         shown = [post for post in self.posts if post.get("command") == "debug_log"][-1]["text"]
         self.assertNotIn("Sarah", shown)
@@ -4151,6 +4184,8 @@ class PanelDialogTests(unittest.TestCase):
         self.app.handle({"command": "history"})
         shown = [post for post in self.posts if post.get("command") == "history"][-1]
         self.page.evaluate("m => window.__recv(m)", json.loads(json.dumps(shown)))
+        self.assertEqual(self.page.locator("#btn-history").inner_text(), "Event log")    # not "History": too close to Print history
+        self.assertEqual(self.page.locator("#dialog h4").first.inner_text(), "Event log")
         self.assertEqual(self.page.locator("#dialog .hist-row").count(), 2)
         self.assertIn("paused", self.page.locator("#dialog").inner_text())
         self.page.select_option("#h-only", "alerts")

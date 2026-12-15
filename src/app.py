@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from core import (DebugLog, debug, debug_trace, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, EventLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
+from core import (DebugLog, debug, debug_trace, debug_printer_text, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, EventLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, MaintenanceLog, MAINTENANCE_FILE, maint_entry, maint_hours_s, maint_count,
                   maint_task_state, clean_tasks, maint_catalog, maint_log_done, maint_log_outcome, outcome_stats, outcome_reason, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_alert, strip_model_suffix, validate_printer, part_name)
@@ -2615,7 +2615,7 @@ class FarmApp:
             before = (self.status.get(printer_id) or {}).get("state")
             if before != status.get("state"):
                 debug("state", '%s: %s -> %s (%s) %s %s' % (
-                    printer.get("name", ""), before, status.get("state"), status.get("state_text", ""),
+                    printer.get("name", ""), before, status.get("state"), debug_printer_text(status.get("state_text", "")),
                     ('file="%s"' % status["filename"]) if status.get("filename") else "no file", status.get("detail") or ""))
             event = None
             if status.get("state") in WATCHED_STATES:

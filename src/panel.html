@@ -167,7 +167,7 @@
 <p id="empty" class="muted" style="display:none">No printers yet. Use Import to pull them from your printer presets, or Add.</p>
 
 <div class="row spread small muted" style="margin-top:14px"><button type="button" id="debug-on" class="warnbtn" style="display:none" title="The debug log is recording. Click for Settings."></button><span></span>
-  <span class="row" style="gap:12px"><button type="button" class="linkish" id="btn-history" title="What happened at the printers: starts, pauses, errors, finishes, beds cleared">History</button>
+  <span class="row" style="gap:12px"><button type="button" class="linkish" id="btn-history" title="What happened at the printers: starts, pauses, errors, finishes, beds cleared">Event log</button>
   <button type="button" class="linkish" id="btn-runs" title="Every print this panel started, and how it ended">Print history</button>
   <button type="button" class="linkish" id="btn-report" title="Suggest something, comment, or report a problem">Feedback</button></span></div>
 
@@ -344,7 +344,7 @@
   }
 
   // ---- dialogs -----------------------------------------------------------------------------
-  // Every popup gets a × in its top corner that stays put while the popup scrolls (long History and Print
+  // Every popup gets a × in its top corner that stays put while the popup scrolls (long Event log and Print
   // history lists), and Escape does the same. Both act like the popup's own Cancel/Close button when it has one.
   function showDialog(html) {
     $("dialog").innerHTML = "<button type='button' class='quiet' id='dlg-x' title='Close' aria-label='Close'>\u00d7</button>" +
@@ -1916,7 +1916,7 @@
         "<span class='pill " + (HIST_TONE[e.kind] || "") + "'>" + esc(HIST_WORD[e.kind] || e.kind) + "</span></div>" +
         (e.reason ? "<div class='" + (e.level === "error" ? "err" : e.level === "pause" || e.level === "warning" ? "warn" : "soft") + "'>" + esc(e.reason) + "</div>" : "") + "</div>";
     }).join("");
-    showDialog("<h4>History</h4>" +
+    showDialog("<h4>Event log</h4>" +
       (all.length ? filters : "<p class='small muted' style='margin:0'>Nothing yet. Starts, pauses, errors, finished prints, beds cleared and maintenance due " +
                               "are listed here as they happen, for every printer, whoever started the print.</p>") +
       (all.length && !rows.length ? "<p class='small muted'>Nothing of that kind.</p>" : "") + list +
