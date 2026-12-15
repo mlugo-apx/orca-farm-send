@@ -2443,6 +2443,30 @@ class AppTests(unittest.TestCase):
         self.cc2.status_code, self.cc2.progress = 1, None
         self.assertEqual(self._read(self.p_cc2)["ended"], "finished")
 
+    def test_bed_cleared_still_asks_why_a_cc2_print_stopped_after_orca_restarts(self):
+        # 2026-12-15: five prints cancelled, Orca restarted, Bed cleared: only the U1s (which report a
+        # cancelled print themselves) asked why. The CC2 only reports a print that ran to the end.
+        pid = self.p_cc2["id"]
+        self.slice(CC2_GCODE)
+        (sent,) = self.send([self.p_cc2], True)
+        self.assertTrue(sent["started"], sent)
+        self.cc2.status_code, self.cc2.progress = 2, 40
+        self._read(self.p_cc2)
+        self.cc2.status_code, self.cc2.progress = 1, None       # stopped at the printer
+        self.assertEqual(self._read(self.p_cc2)["ended"], "stopped")
+        self.assertEqual(self.app.runs.runs[-1]["result"], "stopped")
+        self.app.endings.clear()                                  # what a restart forgets
+        core._CC2_LAST_JOBS.clear()
+        status = self._read(self.p_cc2)
+        self.assertTrue(status["needs_clearing"])
+        self.assertEqual(status["ended"], "stopped")             # from Print history
+        self.app.handle({"command": "bed_cleared", "id": pid, "reason": "operator"})
+        self.assertEqual(self.app.runs.runs[-1]["reason"], "operator")
+        # Answered once: a print of another file, or a run already answered, is not asked about.
+        self.assertEqual(self.app.runs.ending(pid, self.app.runs.runs[-1]["file"]), "")
+        self.app.runs.runs[-1].pop("reason")
+        self.assertEqual(self.app.runs.ending(pid, "other.gcode"), "")
+
     def test_notice_when_a_print_finishes_pauses_or_fails(self):
         self.assertNotIn("notice", self._read(self.p_u1))       # first look: nothing to report
         self.u1.state = "printing"

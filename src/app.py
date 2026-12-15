@@ -2667,9 +2667,11 @@ class FarmApp:
                 self.endings.pop(printer_id, None)
             if status["needs_clearing"]:
                 # How the print on the bed ended: seen ending in this window, else what the printer
-                # reports about its last print. "" when neither is known.
+                # reports about its last print, else how Print history says it ended (kept across restarts
+                # and windows: the Centauri Carbon 2 never reports a stop). "" when none is known.
                 last = {"complete": "finished", "cancelled": "cancelled"}.get(status.get("last_result") or "", "")
-                status["ended"] = self.endings.get(printer_id) or last
+                status["ended"] = self.endings.get(printer_id) or last or self.runs.ending(
+                    printer_id, status.get("last_job_file") or status.get("filename") or "")
             self.status[printer_id] = status
             # "Started <file>" is only true while that print runs. Once the printer is idle again
             # (finished or cancelled) the line would be stale, so it is dropped.

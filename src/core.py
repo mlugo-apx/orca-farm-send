@@ -3698,6 +3698,19 @@ class RunLog:
             self._save()
             return True
 
+    def ending(self, printer_id, filename=""):
+        """How the newest run of this printer ended early ("cancelled", "stopped", "error"), or "".
+        The file is shared by every window and kept across restarts, so Bed cleared can still ask why a
+        print was stopped when the printer does not say so itself (the Centauri Carbon 2 only reports a
+        print that ran to the end). Only for a run of this file that nobody has given a reason for yet."""
+        with self._lock:
+            self._sync()
+            run = self._open_run(printer_id)
+        if run is None or run.get("result") not in ("cancelled", "stopped", "error") or "reason" in run:
+            return ""
+        ours, theirs = os.path.basename(run.get("file") or ""), os.path.basename(filename or "")
+        return run["result"] if ours and ours == theirs else ""
+
     def reason(self, printer_id, reason, filename=""):
         """Why the newest run of this printer stopped (failed, operator, other or None), told at Bed cleared.
         Only for a run that ended early and was this file: a print started elsewhere has no run here."""

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.9
+
+- **Bed cleared asks why a Centauri Carbon 2 print stopped, also after OrcaSlicer restarts.** The CC2 only reports a print that ran to the end, so Farm Send knew a print was stopped only from watching it stop, and forgot that when OrcaSlicer closed. After a restart, Bed cleared on a CC2 cleared without asking "Why?", and a stopped print was left without a reason in Print history. It now also checks Print history, which every window shares and which is kept across restarts. The U1 reports a cancelled print itself and already asked.
+
 ## 0.6.8
 
 - **The debug log keeps only reasons Farm Send wrote itself.** 0.6.7 hid printer messages it recognized by their shape. Now a reason or status is written to the debug log only when it is Farm Send's own wording ("toolhead 2 (PETG) ran out of filament", a CC2 error from its table, "Idle (last print complete)", your Bed cleared answer); anything else, including any kind of printer message added later, is written as "printer text (N chars)", plus the U1's error numbers. Numbers in a reason are now taken from the printer only as numbers, never as its text. The Event log and the card still show the full message.
