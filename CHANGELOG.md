@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.8
+
+- **The debug log keeps only reasons Farm Send wrote itself.** 0.6.7 hid printer messages it recognized by their shape. Now a reason or status is written to the debug log only when it is Farm Send's own wording ("toolhead 2 (PETG) ran out of filament", a CC2 error from its table, "Idle (last print complete)", your Bed cleared answer); anything else, including any kind of printer message added later, is written as "printer text (N chars)", plus the U1's error numbers. Numbers in a reason are now taken from the printer only as numbers, never as its text. The Event log and the card still show the full message.
+
 ## 0.6.7
 
 - **History is now called Event log.** The footer read **History · Print history**, and the two were easy to mix up. **Event log** is the timeline of everything that happened at the printers; **Print history** is one row per print with how it ended. Same list, same file, nothing lost.

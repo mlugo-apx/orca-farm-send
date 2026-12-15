@@ -2667,15 +2667,26 @@ class AppTests(unittest.TestCase):
         self.assertEqual(core.short_part("ab_12mm"), "ab_12mm")                    # too little left before the size: not cut
 
     def test_debug_log_keeps_farm_sends_own_reasons_and_hides_printer_wording(self):
-        keep = ["toolhead 2 ran out of filament", "Toolhead 2 (PETG) ran out of filament.", "camera saw a dirty bed",
-                "filament ran out (code 1104)", "Idle (warning: filament ran out (code 1104))", "Idle (last print complete)",
-                "Paused", "my mistake", ""]
-        for text in keep:
+        # Every phrase Farm Send itself writes passes unchanged, in any case and with a final period.
+        own = (list(core.CC2_EXCEPTIONS.values()) + list(core.CC2_STATUS_TEXT.values()) + list(core.CC1_PRINT_TEXT.values())
+               + list(core.U1_CAMERA_REASONS.values()))
+        own = ["%s (code 1)" % t if t in core.CC2_EXCEPTIONS.values() else t for t in own]
+        own += ["toolhead 2 ran out of filament", "Toolhead 2 (PETG) ran out of filament.", "filament tangled on toolhead 4 (PLA-CF)",
+                "Idle (warning: filament ran out (CANVAS) (code 1211); code 9999)", "Idle (last print complete)",
+                "Idle (error 3, 4)", "the print failed", "my mistake", "other reason", "Paused", ""]
+        for text in own + [t.capitalize() + "." for t in own if t]:
             self.assertEqual(core.debug_printer_text(text), text)
+        # The printer's own wording keeps only its length (and the U1's error numbers, digits only).
         self.assertEqual(core.debug_printer_text("Nozzle clog in /home/sarah/x (error 523-1-99)."),
-                         "printer message (28 chars) (error 523-1-99).")
-        self.assertEqual(core.debug_printer_text("Error: Move out of range: 410.0 3.0 0.2"), "Error: printer message (32 chars)")
-        self.assertEqual(core.debug_printer_text("Klipper: shutdown"), "Klipper: printer message (8 chars)")
+                         "printer text (46 chars) (error 523-1-99)")
+        self.assertEqual(core.debug_printer_text("Error: Move out of range: 410.0 3.0 0.2"), "Error: printer text (32 chars)")
+        self.assertEqual(core.debug_printer_text("Klipper: shutdown"), "Klipper: printer text (8 chars)")
+        self.assertEqual(core.debug_printer_text("Toolhead 2 (Sarah PLA) ran out of filament"), "printer text (42 chars)")
+        self.assertEqual(core.debug_printer_text("Calibrating_sarah"), "printer text (17 chars)")   # a state word Farm Send doesn't know
+        self.assertEqual(core.debug_printer_text("filament ran out (code 109) sarah"), "printer text (33 chars)")
+        # Numbers in a reason come from the printer as numbers only, never as its text.
+        self.assertEqual(core.moonraker_reason({"id": "x y", "index": 0, "code": True, "message": "m"}), "m (error ?-0-?)")
+        self.assertEqual(core.cc2_reason(["sarah"]), "code ?")
 
     def test_debug_log_records_a_real_send_without_the_customers_name(self):
         self.app.handle({"command": "set_debug", "on": True})
@@ -2711,7 +2722,7 @@ class AppTests(unittest.TestCase):
         self._read(self.p_u1)
         log = "\n".join(self.app.debug_log.tail(2000))
         self.assertNotIn("SARAH_PURGE", log)
-        self.assertIn('reason="Printer message (24 chars) (error 599-0-7)', log.replace('reason="printer', 'reason="Printer'))
+        self.assertIn('reason="printer text (40 chars) (error 599-0-7)"', log)
         self.assertIn("SARAH_PURGE", [e for e in self.app.events.entries() if e["kind"] == "paused"][-1]["reason"])   # the Event log keeps it
         self.app.handle({"command": "debug_log", "action": "show"})
         shown = [post for post in self.posts if post.get("command") == "debug_log"][-1]["text"]
