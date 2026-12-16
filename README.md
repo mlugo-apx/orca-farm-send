@@ -2,6 +2,8 @@
 
 A docked panel for small print farms: slice a plate once per printer type, then upload it and start it on several printers at once, with live status for every printer.
 
+<img src="docs/screenshot.png" alt="OrcaSlicer with the Farm Send panel docked beside the 3D view: two plates sliced for Snapmaker U1, PETG parts and PLA supports, ready to send to two printers" width="860">
+
 <img src="docs/panel.png" alt="Farm Send panel on its Printers tab: U1-3 finished and waiting for Bed cleared, CC2-1 open at 96 percent, three more printers busy with progress and finish times" width="336">
 
 - **Elegoo Centauri Carbon 2**: upload and start the print, on several printers at once from one dialog.
@@ -192,7 +194,7 @@ If you install both the Plugin Hub copy and a local file copy, only one can be a
 
 ## Maintenance
 
-<img src="docs/maintenance.png" alt="Maintenance tab: the Tasks table with each printer's print hours, next task and failed prints in the last 30 days, above the Stored table" width="330"> <img src="docs/maintenance-dialog.png" alt="CC2-1 maintenance dialog: 1750 h 48 min print hours, six tasks with when each is due and a Done button, prints in the last 30 days, and Edit, History and Close" width="322">
+<img src="docs/maintenance.png" alt="Maintenance tab in 0.6.10: the Tasks table with each printer's print hours, next task and failed prints in the last 30 days, above the Stored table and Clean up" width="400"> <img src="docs/maintenance-dialog.png" alt="CC2-1 maintenance dialog: 1750 h 48 min print hours, six tasks with when each is due and a Done button, prints in the last 30 days, and Edit, History and Close" width="322">
 
 The **Maintenance** tab (next to **Printers**, with a red count when something is due) holds the **Tasks** box and the **Stored** box. Tasks lists each printer's print hours and the next task due. **Open** a printer to edit it:
 
@@ -205,6 +207,8 @@ The **Maintenance** tab (next to **Printers**, with a red count when something i
 Kept in `farm_send_maintenance.json` in the plugin's storage folder, shared by every OrcaSlicer window.
 
 ## Event log
+
+<img src="docs/listing/history-and-event-log.png" alt="Print history next to the Event log: per-printer counts of started, finished, failed and not-printer prints with the finish rate, the day's awning clip prints with how they ended and why, and the Event log's bed cleared, cancelled, stopped early and started entries" width="764">
 
 **Event log** at the bottom of the panel lists what happened at the printers, newest first: prints started or uploaded from the panel, pauses with their reason, resumes, errors, finished, cancelled and stopped prints, **Bed cleared** (with the reason you gave) and maintenance due. Unlike Print history it includes prints started at the printer, as long as an OrcaSlicer window with the panel open saw them. Menus show one printer, or only pauses and errors, finished prints and so on; **Copy as CSV** copies what is shown. It is kept in `farm_send_events.json` in the plugin's storage folder (newest 2000 entries, 180 days), shared by every OrcaSlicer window; an event two windows both saw is kept once. It holds printer and part names and stays on your computer. While the debug log is on, every Event log entry is also written there with the names hidden, so a problem report shows what happened alongside the printer traffic.
 
