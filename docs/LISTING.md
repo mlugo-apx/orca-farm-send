@@ -8,7 +8,7 @@
 | Type | Script |
 | Min. OrcaSlicer version | 2.5.0 (the only choice the form offers) |
 | Icon | `docs/icon.png` (square; the hub stores it at 320 x 320) |
-| Description media | `docs/screenshot.png`, `docs/listing/send-and-watch.png`, `docs/listing/library-and-maintenance.png`, `docs/listing/maintenance-and-storage.png` |
+| Description media | `docs/screenshot.png`, `docs/listing/send-and-watch.png`, `docs/listing/library-and-maintenance.png`, `docs/listing/plates-and-options.png`, `docs/listing/history-and-event-log.png`, `docs/listing/maintenance-0610.png` |
 | Tags | print farm, send, multi printer, elegoo, centauri carbon 2, centauri carbon, snapmaker u1, moonraker |
 | Public Plugin | on |
 
@@ -66,14 +66,20 @@ Developed on Linux. Windows and macOS are untested; reports welcome.
 - Maintenance reminders by print hours or days, with each maker's common tasks, and a Done history.
 - Stored G-code and time-lapse counts per printer, with clean-up by age or count.
 
+IMAGE: docs/listing/plates-and-options.png
+*One plate per printer type. The send dialog sets bed leveling and time-lapse, and holds back a print in the wrong color until you say so.*
+
 IMAGE: docs/listing/send-and-watch.png
 *The send dialog checks each plate's filament against the printer; the cards show what needs you and what is printing.*
 
 IMAGE: docs/listing/library-and-maintenance.png
 *Kept plates in folders, ready to send. One printer's maintenance tasks with Done.*
 
-IMAGE: docs/listing/maintenance-and-storage.png
-*The Maintenance tab: print hours and failed prints per printer, and stored files with a clean-up rule.*
+IMAGE: docs/listing/history-and-event-log.png
+*Print history counts how each printer's prints ended and why; the Event log lists everything the panel saw.*
+
+IMAGE: docs/listing/maintenance-0610.png
+*The Maintenance tab: print hours, failed prints and stored files per printer, with a clean-up rule.*
 
 ### Privacy and the security review
 
