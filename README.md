@@ -4,12 +4,26 @@ A docked panel for small print farms: slice a plate once per printer type, then 
 
 <img src="docs/screenshot.png" alt="OrcaSlicer with the Farm Send panel docked beside the 3D view: two plates sliced for Snapmaker U1, PETG parts and PLA supports, ready to send to two printers" width="860">
 
-<img src="docs/panel.png" alt="Farm Send panel on its Printers tab: U1-3 finished and waiting for Bed cleared, CC2-1 open at 96 percent, three more printers busy with progress and finish times" width="336">
+## Works with
 
-- **Elegoo Centauri Carbon 2**: upload and start the print, on several printers at once from one dialog.
-- **Snapmaker U1**: upload and start the print, with bed leveling, flow calibration and time-lapse options.
-- **Other Moonraker / Klipper printers**: upload and a plain start. Not tested beyond the U1.
-- **Elegoo Centauri Carbon (the first model)**: status, upload and start. Tested by a user and confirmed to work. See [Centauri Carbon](#centauri-carbon).
+| Printer | What works | Tested |
+|---|---|---|
+| Elegoo Centauri Carbon 2 | Upload and start on several printers at once, roll choice from the Canvas unit | Yes, two printers |
+| Snapmaker U1 | Upload and start, bed leveling, flow calibration, time-lapse, toolhead choice | Yes, three printers (firmware 2.1.2) |
+| Other Moonraker / Klipper printers | Upload and a plain start | Not tested beyond the U1 |
+| Elegoo Centauri Carbon (first model) | Status, upload and start ([details](#centauri-carbon)) | Yes, tested by a user and confirmed to work |
+
+Developed on Linux. Windows and macOS are untested; reports welcome. More in [Status: early release](#status-early-release).
+
+## Get started
+
+1. Install it from OrcaSlicer's Plugin Hub (search **farm send**) or from a file, then tick **Activate** and answer the permission prompts. See [Install](#install).
+2. In the panel, **+** > **Import from presets** adds the printers you already have in OrcaSlicer.
+3. Slice a plate for each printer type, then **Upload and print** on a card, or **Select all available** > **Upload and print on all**.
+
+## The panel
+
+<img src="docs/panel.png" alt="Farm Send panel on its Printers tab: U1-3 finished and waiting for Bed cleared, CC2-1 open at 96 percent, three more printers busy with progress and finish times" width="336">
 
 Each printer card shows its state, and while printing its progress, time left and expected finish time. **Details** on a card adds temperatures, when it was last checked, and what is loaded: the rolls of a Centauri Carbon 2's Canvas unit or the four toolheads of a U1, as small tags with color and material. Status updates on its own every few seconds; the circular arrow in the header asks every printer now, and the one on a card asks that printer. The version is shown next to the panel title.
 
