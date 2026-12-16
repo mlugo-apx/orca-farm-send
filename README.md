@@ -7,7 +7,7 @@ A docked panel for small print farms: slice a plate once per printer type, then 
 - **Elegoo Centauri Carbon 2**: upload and start the print, on several printers at once from one dialog.
 - **Snapmaker U1**: upload and start the print, with bed leveling, flow calibration and time-lapse options.
 - **Other Moonraker / Klipper printers**: upload and a plain start. Not tested beyond the U1.
-- **Elegoo Centauri Carbon (the first model)**: **experimental, never run on a real one by the developer.** Status, upload and start only. See [Centauri Carbon (experimental)](#centauri-carbon-experimental).
+- **Elegoo Centauri Carbon (the first model)**: status, upload and start. Tested by a user and confirmed to work. See [Centauri Carbon](#centauri-carbon).
 
 Each printer card shows its state, and while printing its progress, time left and expected finish time. **Details** on a card adds temperatures, when it was last checked, and what is loaded: the rolls of a Centauri Carbon 2's Canvas unit or the four toolheads of a U1, as small tags with color and material. Status updates on its own every few seconds; the circular arrow in the header asks every printer now, and the one on a card asks that printer. The version is shown next to the panel title.
 
@@ -23,7 +23,7 @@ Farm Send uses OrcaSlicer's Python plugin system (OrcaSlicer 2.5.1 or newer), wh
 | Windows, macOS | **Not tested.** Reports welcome |
 | Centauri Carbon 2 | Tested on two printers, single-filament jobs. Slicer filament slot N prints from roll N of the Canvas unit (verified with slot 1 on two printers). Multi-color jobs are not tested |
 | Snapmaker U1 | Tested on three printers, firmware 2.1.2. Slicer filament slot N prints on toolhead N |
-| Centauri Carbon (first model) | **Never run on a real printer.** Built from OrcaSlicer's own Elegoo upload code and Elegoo's SDK, and tested only against a stand-in |
+| Centauri Carbon (first model) | Tested by a user and confirmed to work (December 2026). Built from OrcaSlicer's own Elegoo upload code and Elegoo's SDK |
 
 The printer protocols were worked out from the vendors' own clients, not from published specifications. A firmware update can break them.
 
@@ -133,9 +133,9 @@ A Centauri Carbon 2 holding 250 or more files shows a warning on its card: uploa
 - A plate sliced for a different nozzle size than the printer preset records is refused. Click **Import** once so the plugin knows each printer's nozzle size; a printer with no size on record is not checked.
 - After a print ends, the printer is held under Needs attention and cannot be started again until you click **Bed cleared** on its card. Uploading without printing is still allowed. This is remembered across restarts and shared between OrcaSlicer windows. It only knows about prints the panel saw, or a printer that reports a completed print when first seen, so still look at the bed.
 
-## Centauri Carbon (experimental)
+## Centauri Carbon
 
-Added in 0.4.0 at a user's request. Nobody on the project owns one, so it has only met a stand-in printer written from OrcaSlicer's own Elegoo upload code (`ElegooLink.cpp`), Elegoo's `elegoo-link` SDK and Elegoo's protocol notes. If you have one and try it, please report what happened, good or bad.
+Added in 0.4.0 at a user's request, written from OrcaSlicer's own Elegoo upload code (`ElegooLink.cpp`), Elegoo's `elegoo-link` SDK and Elegoo's protocol notes. Tested by a user and confirmed to work (December 2026). More reports are welcome, good or bad.
 
 What it does: live status (state, progress, time left, temperatures), upload, start (with bed leveling and time-lapse from the send dialog, and the plate type read from the G-code), and Bed cleared like every other printer. Add it with **Add** and the type "Elegoo Centauri Carbon (experimental, untested)", or **Import** a printer preset for it. It has no access code.
 
@@ -259,6 +259,7 @@ The first in-app checks ran in an OrcaSlicer instance on a hidden virtual displa
 | Install, activate, panel, Import, live cards | Inside OrcaSlicer 2.5.1 |
 | Slice capture event | Inside OrcaSlicer 2.5.1: event received with the temp path |
 | CC2 upload, list, delete | Real CC1 and CC2 (2026-11-19) |
+| First Centauri Carbon: status, upload and start | Tested by a user on their own printer, who confirmed it works (December 2026) |
 | Upload and start on U1 #1 and #2, single and batch | Real printers, 2026-11-19, 24-clip plate in white on toolhead 2 |
 | U1 start with bed leveling option | Real printers: leveling flag on, and the printer's "does not do auto-leveling" message no longer appears |
 | Start print on CC2, with bed leveling | Real CC1 and CC2 from the panel inside OrcaSlicer: 25-layer test tile completed on both (2026-11-19) |
@@ -288,7 +289,6 @@ These pass the automated tests, which use stand-in printers, but have not been s
 - **Clean-up guards**: a busy CC2 refusing video clean-up, and a U1 keeping the recording of the print that is running.
 - **Maintenance reminders** (0.5.8): the U1 total and CC2 history reads were checked against the real printers by hand (2026-12-03); the reminders and counting have run only against the stand-in printers.
 - **Multi-color CC2 jobs** (several rolls in one print) and **Windows / macOS**.
-- **Everything about the first Centauri Carbon** (0.4.0, experimental): never run on a real one.
 - **Sliced plates surviving a plugin reload** (0.3.22) inside OrcaSlicer itself: proven by tests; the window-id part relies on OrcaSlicer keeping Python running across a reload, read from its source.
 
 The U1 time-lapse clean-up shipped in 0.3.9 to 0.3.12 passed its tests and failed on every real U1, because the stand-in printer allowed what the real one refuses. The stand-in now refuses it too, but treat this list as untested until it moves into the table above.

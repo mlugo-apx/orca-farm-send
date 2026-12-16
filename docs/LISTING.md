@@ -8,46 +8,92 @@
 | Type | Script |
 | Min. OrcaSlicer version | 2.5.0 (the only choice the form offers) |
 | Icon | `docs/icon.png` (square; the hub stores it at 320 x 320) |
-| Description media | `docs/screenshot.png` |
+| Description media | `docs/screenshot.png`, `docs/listing/send-and-watch.png`, `docs/listing/library-and-maintenance.png`, `docs/listing/maintenance-and-storage.png` |
 | Tags | print farm, send, multi printer, elegoo, centauri carbon 2, centauri carbon, snapmaker u1, moonraker |
 | Public Plugin | on |
 
 ## Description
 
-Farm Send is a docked panel for small print farms. Slice a plate once per printer type, then upload it and start it on several printers at once.
+Draft 2026-12-16 for review. Image lines marked IMAGE are uploaded through the form's image tray; the hub shows images at most 448 px tall, so each one is made to fit at full size.
 
-- Elegoo Centauri Carbon 2: upload and start, on several printers at once from one dialog.
-- Snapmaker U1: upload and start, with bed leveling, flow calibration and time-lapse options.
-- Elegoo Centauri Carbon (the first model): EXPERIMENTAL, never run on a real one by the developer. Status, upload and start only. Owners: please try it with the debug log on and report.
-- Live status for every printer: progress, time left, expected finish time, temperatures.
-- Printers grouped into Needs attention, Available and Busy.
-- A notification when a print finishes, pauses or fails.
-- A "Bed cleared" step so a new print is never started onto a finished one.
-- Stored-file counts per printer and cleanup of old G-code by age or count.
-- G-code sliced for one printer model is never sent to another.
-- A library of kept plates: send a part you print often without opening the project or slicing again. On the Snapmaker U1, pick the toolhead when you send, so one kept plate covers every color.
-- Library folders, with folders inside folders, to keep kept plates organized.
-- Print only some parts of a kept plate on a Snapmaker U1: the printer skips the rest, so one full plate covers any quantity.
-- Orders: enter a quantity and it is split evenly over the free printers, with a count of good parts.
-- Every plate of a multi-plate project is held after Slice all.
-- Print history: what was started on which printer and how it ended, with a CSV copy.
-- Maintenance reminders by print hours or days, with common tasks for each printer model, a Done history, and failed prints per printer (Bed cleared asks whether a stopped print failed or was stopped by mistake).
-- A debug log for trouble reports, off until you switch it on in Settings. Codes, addresses and file names are removed before anything is written.
+<!-- paste from here -->
+**Slice once per printer type, then start the plate on several printers at once, and watch them all from one docked panel.** Made for small print farms.
 
-**What it reads and where it goes**
+IMAGE: docs/screenshot.png (two Snapmaker U1s printing two plates, panel docked beside the 3D view)
 
-- It reads your OrcaSlicer presets: which printer, process and filament presets are selected, and, when you click Import, your own printer presets (name, model, nozzle size, address and access code or API key). OrcaSlicer has no permission prompt for reading presets, so nothing asks you.
-- It connects only to the printer addresses you save, on your own network, to send files and commands. Nothing read from your presets goes anywhere else: no cloud, no telemetry, no update check.
-- Printer access codes and API keys are never saved by the plugin: they are read from your OrcaSlicer printer presets into memory, or typed in the panel and kept until OrcaSlicer closes, and never shown in the panel.
-- The debug log, when you switch it on, stays on your computer; you copy it into a report yourself.
+### Works with
 
-Early release. Developed and tested on Linux with two Centauri Carbon 2s and three Snapmaker U1s (firmware 2.1.2). Windows and macOS are untested; reports welcome. It talks only to the printer addresses you save: no cloud, no telemetry.
+| Printer | What works | Tested |
+|---|---|---|
+| Elegoo Centauri Carbon 2 | Upload and start on several printers at once, roll choice from the Canvas unit | Yes, two printers |
+| Snapmaker U1 | Upload and start, bed leveling, flow calibration, time-lapse, toolhead choice | Yes, three printers (firmware 2.1.2) |
+| Other Moonraker / Klipper printers | Upload and a plain start | Not tested beyond the U1 |
+| Elegoo Centauri Carbon (first model) | Status, upload and start | Yes, tested by a user and confirmed to work |
 
-Full instructions, a worked example of an order over two printer types, release notes and the source: https://github.com/mlugo-apx/orca-farm-send
+Developed on Linux. Windows and macOS are untested; reports welcome.
 
-Using it? Say in the comments which printers you run and how many; it decides what gets supported next. Found a problem? Click **Feedback** > **Report a problem** at the bottom of the panel and open an issue at https://github.com/mlugo-apx/orca-farm-send/issues
+### Get started
 
-It starts real prints. Look at the bed before you confirm.
+1. Subscribe here, then in OrcaSlicer: ☰ menu > **Plugins**, tick **Activate** and answer the permission prompts.
+2. In the panel, **+** > **Import from presets** adds the printers you already have in OrcaSlicer.
+3. Slice a plate for each printer type, then **Upload and print** on a card, or **Select all available** > **Upload and print on all**.
+
+### What it does
+
+**Send**
+
+- G-code sliced for one printer model, or one nozzle size, is never sent to another.
+- Checks the loaded filament and color against the plate before it starts, and asks first if they differ.
+- Every plate of a multi-plate project is held after Slice all; **Spread plates** gives plate 1 to the first printer, plate 2 to the next.
+
+**Watch**
+
+- Printers grouped into Needs attention, Available and Busy, with progress, time left, finish time and temperatures.
+- An OrcaSlicer notice when a print finishes, pauses or fails, naming the reason and what to do.
+- **Bed cleared** before the next print, so a new print never starts onto a finished one. A stopped print asks why, so only real failures count against the printer.
+
+**Library and orders**
+
+- Keep a plate and send it again later without opening the project or slicing. Folders inside folders.
+- A plate you have sent before says so ("Sent 8 times before and not in the library"), and one already kept says where.
+- On a Snapmaker U1, pick the toolhead when you send, and print only some parts of a kept plate.
+- Orders: enter a quantity and it is split over the free printers, with a count of good parts.
+
+**History and maintenance**
+
+- Print history: what ran where, how it ended, pauses, and failure rate per printer. Copy as CSV.
+- Event log: every start, pause, error and finish the panel saw, including prints started at the printer.
+- Maintenance reminders by print hours or days, with each maker's common tasks, and a Done history.
+- Stored G-code and time-lapse counts per printer, with clean-up by age or count.
+
+IMAGE: docs/listing/send-and-watch.png
+*The send dialog checks each plate's filament against the printer; the cards show what needs you and what is printing.*
+
+IMAGE: docs/listing/library-and-maintenance.png
+*Kept plates in folders, ready to send. One printer's maintenance tasks with Done.*
+
+IMAGE: docs/listing/maintenance-and-storage.png
+*The Maintenance tab: print hours and failed prints per printer, and stored files with a clean-up rule.*
+
+### Privacy and the security review
+
+Farm Send connects only to the printer addresses you save, on your own network. No cloud, no telemetry, no update check. The hub's review rates it as follows:
+
+- **Reads your printer, filament and process profiles (Medium).** It reads your OrcaSlicer printer presets to find your printers and their addresses, and each printer's access code or API key into memory so it can talk to that printer. It never saves a code, never shows one in the panel, and sends it only to the printer it belongs to.
+- **Sends commands or print files to your printer (Low).** Uploads, print starts, status checks and clean-up of old files, only to the printers you added.
+- **Connects to the internet (Low).** Only to the printer addresses you saved; it asks OrcaSlicer for network access to those addresses only.
+- **Runs code that isn't in the reviewed files (Low).** It downloads and runs nothing. The flagged line writes Farm Send's own debug log file.
+
+The debug log is off until you switch it on in Settings. Codes, addresses and file names are removed before anything is written, and it stays on your computer.
+
+### Problems and feedback
+
+**It starts real prints. Look at the bed before you confirm.**
+
+Found a problem or want something added? Click **Feedback** > **Report a problem** at the bottom of the panel. Using it? Say in the comments which printers you run and how many; it decides what gets supported next.
+
+Full instructions, release notes and the source: https://github.com/mlugo-apx/orca-farm-send
+<!-- paste to here -->
 
 ## Changelog
 
