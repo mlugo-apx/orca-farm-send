@@ -676,8 +676,22 @@
                 "<svg viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' aria-hidden='true'><path d='M4.5 4.5l7 7M11.5 4.5l-7 7'/></svg></button>" : "") +
         "</div>" +
         (job.stale ? "<div class='warn small'>Plate changed since this slice. Slice again if this type should get the change.</div>" : "") +
+        repeatHint(job) +
         (open ? "<div style='padding-left:14px'>" + plateHtml(job, many) + "</div>" : "") + "</div>";
     }).join("");
+  }
+  // A plate sliced again although it is in the library, or sent before and never kept: say so, so the next
+  // time it goes from the library without slicing. Matched by name only: a changed part under the same name
+  // still matches, so the hint never stops anyone from sending this slice.
+  function repeatHint(job) {
+    if (job.stale || job.saved_as) return "";
+    var lib = job.in_library, times = job.sent_before || 0;
+    if (lib) return "<div class='small muted' style='padding-left:14px'>In the library as <b>" + esc(lib.item) + "</b> (saved " + esc(lib.saved) + "). " +
+      "Next time send it from there, no slicing. If the part changed, Save keeps this one too. " +
+      "<button type='button' class='linkish' style='padding:0' data-lib-show='" + esc(lib.item) + "'>Show it</button></div>";
+    if (times) return "<div class='small warn' style='padding-left:14px'>Sent " + (times === 1 ? "once" : times + " times") +
+      " before and not in the library. Save it to send it again without slicing.</div>";
+    return "";
   }
   function plateHtml(job, many) {
     return kv([many ? ["Part", nameHtml(job.display_name)] : null, ["Print", esc(job.summary)], ["Sliced", esc(job.sliced_at)]]
@@ -1226,6 +1240,7 @@
     while (node && node !== this && !Object.keys(node.dataset || {}).length) node = node.parentNode;
     var d = (node && node !== this && node.dataset) || {};
     if (d.view) { plateView = d.view; libNote = null; renderJob(); }
+    else if (d.libShow !== undefined) { plateView = "library"; libQuery = d.libShow; libNote = null; renderJob(); }
     else if (d.orderNew) newOrder();
     else if (d.toolNames) toolheadNames();
     else if (d.orderPlan) send("order_plan", { id: d.orderPlan });

@@ -209,6 +209,62 @@ def safe_filename(name):
 MODEL_SUFFIXES = (".gcode.3mf", ".gcode", ".3mf", ".stl", ".step", ".stp", ".obj", ".amf")
 
 
+def plate_key(name):
+    """A plate name reduced for matching: 'Fixed Lanai_Lighting_Clip_Standard v3_2.stl' and
+    'fixed lanai lighting clip standard v3.2' give the same key. Case, spaces, _ - . and the model
+    file's extension do not count; the digits do, so v3.2 and v3.3 stay different."""
+    return re.sub(r"[^0-9a-z]+", "", strip_model_suffix(name).lower())
+
+
+SEND_BATCH_GAP_S = 1800     # sends of one plate this close together are one batch (one send to several printers)
+
+
+def send_index(runs):
+    """plate_key -> sorted start times of the runs, for send_batches."""
+    index = {}
+    for run in runs:
+        key = plate_key(run.get("item") or part_name(run.get("file", "")))
+        if len(key) >= 3:
+            index.setdefault(key, []).append(float(run.get("started_at") or 0))
+    for times in index.values():
+        times.sort()
+    return index
+
+
+def send_batches(index, name, before=None):
+    """How many separate times a plate of this name was sent from Farm Send, before the time given.
+    One send to five printers is one time. index: from send_index."""
+    count, last = 0, None
+    for at in index.get(plate_key(name), ()):
+        if before is not None and at >= before:
+            break
+        if last is None or at - last > SEND_BATCH_GAP_S:
+            count += 1
+        last = at
+    return count
+
+
+def library_match(entries, name, model):
+    """The library plate for this printer model that looks like the plate named, or None. A plate saved
+    from 0.6.10 on remembers the name it was sliced under; an older one is matched by its library name,
+    which the user may have written around the part name ("U1 Regular Clips Fixed Lanai Clip v3.2")."""
+    key = plate_key(name)
+    if len(key) < 3:
+        return None
+    found = None
+    for entry in entries:
+        if not model_matches(entry.get("printer_model"), model):
+            continue
+        source, item = plate_key(entry.get("source") or ""), plate_key(entry.get("item") or "")
+        if source:
+            hit = source == key
+        else:
+            hit = item == key or (len(key) >= 10 and key in item)
+        if hit and (found is None or (entry.get("saved_at") or 0) > (found.get("saved_at") or 0)):
+            found = entry
+    return found
+
+
 def strip_model_suffix(name):
     """'bracket.stl' -> 'bracket': object names carry the extension of the file they came from.
     OrcaSlicer also numbers copies of an object after the extension ('bracket.stl_2')."""

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.10
+
+- **Sliced plates say when they are repeats.** A plate you have sent before and never kept says **Sent 8 times before and not in the library**, next to its Save button. A plate with the same name as a library plate for that printer type says **In the library as ...** with **Show it**, which opens the Library on that plate, so next time it can go from there without slicing. Names match loosely (case, spaces, underscores and the file extension don't count) but version numbers do, so v3.2 and v3.3 stay apart. Plates saved from now on also remember the name they were sliced under, to match later slices of the same part whatever you named it in the library.
+
 ## 0.6.9
 
 - **Bed cleared asks why a Centauri Carbon 2 print stopped, also after OrcaSlicer restarts.** The CC2 only reports a print that ran to the end, so Farm Send knew a print was stopped only from watching it stop, and forgot that when OrcaSlicer closed. After a restart, Bed cleared on a CC2 cleared without asking "Why?", and a stopped print was left without a reason in Print history. It now also checks Print history, which every window shares and which is kept across restarts. The U1 reports a cancelled print itself and already asked.

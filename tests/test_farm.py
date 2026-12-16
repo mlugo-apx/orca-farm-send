@@ -1244,6 +1244,61 @@ class LibraryTests(unittest.TestCase):
         self.app.check_newer(now=1200.0)
         self.assertEqual(self.app.newer, "")
 
+    def _sent_earlier(self, item, ages_h):
+        """Print history: one send of this plate name per age, in hours before now."""
+        self.app.runs.sync()
+        self.app.runs.runs += [{"id": "r%d" % i, "printer_id": self.p_u1["id"], "printer": "U1 #1", "file": "%s_20261201-000000.gcode" % item,
+                                "item": item, "started_at": time.time() - age * 3600, "result": "finished"} for i, age in enumerate(ages_h)]
+        self.app.runs._save()
+
+    def test_a_plate_sent_before_or_already_in_the_library_says_so(self):
+        # 2026-12-16: 276 of 293 prints were sliced fresh; one clip was sliced 9 times while in the library.
+        job_view = lambda: self.app.snapshot()["jobs"][-1]
+        path = write(self.tmp.name, ".1.0.gcode", U1_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"]))
+        self.assertEqual((job_view()["sent_before"], job_view()["in_library"]), (0, None))     # new: nothing to say
+        # Three sends, one of them to two printers a minute apart: 3 times. Another plate's sends don't count.
+        self._sent_earlier("Rail_Clip", [50, 30, 30.02, 2])
+        self._sent_earlier("rail clip v2", [1])
+        self.assertEqual(job_view()["sent_before"], 3)
+        # Saved now: this exact slice says "saved", no hint.
+        self.assertTrue(self._slice_and_save(item="Lanai rail clips")["ok"])
+        view = [j for j in self.app.snapshot()["jobs"]][-1]
+        self.assertTrue(view["saved_as"])
+        self.assertEqual((view["sent_before"], view["in_library"]), (0, None))
+        self.assertEqual(self.app.library()[0]["source"], "rail clip")
+        # Sliced again later (a new slice is a different file): the library plate of the same name is pointed to,
+        # although its library name is different.
+        kept = self.app.library()[0]["md5"]
+        path = write(self.tmp.name, ".1.0.gcode", U1_GCODE + "; sliced again\n")
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: any(j["ready"] and j.get("md5") not in (None, kept) for j in self.app.jobs)))
+        new = next(j for j in self.app.jobs if j.get("md5") != kept)
+        view = next(v for v in self.app.snapshot()["jobs"] if v["id"] == new["id"])
+        self.assertFalse(view["saved_as"])
+        self.assertEqual(view["in_library"]["item"], "Lanai rail clips")
+        # Only for the printer type it was kept for: the same name sliced for the CC2 is not in the library.
+        self.assertIsNone(core.library_match(self.app.library(), "rail clip", "Elegoo Centauri Carbon 2"))
+
+    def test_plate_names_match_loosely_but_keep_their_version(self):
+        key = core.plate_key
+        self.assertEqual(key("Fixed Lanai_Lighting_Clip_Standard v3_2.stl"), key("fixed lanai lighting clip standard v3.2"))
+        self.assertNotEqual(key("clip v3.2"), key("clip v3.3"))
+        self.assertEqual(key("bracket.stl_2"), key("Bracket"))
+        index = core.send_index([{"item": "clip v3.2", "started_at": t} for t in (100, 200, 5000, 9000)] +
+                                [{"item": "", "file": "clip v3.2_20261201-000000.gcode", "started_at": 20000}])
+        self.assertEqual(core.send_batches(index, "Clip_v3_2"), 4)            # 100 and 200 are one send
+        self.assertEqual(core.send_batches(index, "clip v3.2", before=5000), 1)
+        self.assertEqual(core.send_batches(index, "other"), 0)
+        old = [{"id": "a", "item": "U1 Regular Clips Fixed Lanai Lighting Clip Standard v3.2", "printer_model": "Snapmaker U1", "saved_at": 1},
+               {"id": "b", "item": "Clip", "printer_model": "Snapmaker U1", "saved_at": 2},
+               {"id": "c", "item": "Anything", "source": "clip", "printer_model": "Snapmaker U1", "saved_at": 3}]
+        self.assertEqual(core.library_match(old, "Fixed_Lanai_Lighting_Clip_Standard_v3_2", "Snapmaker U1")["id"], "a")
+        self.assertEqual(core.library_match(old, "clip", "Snapmaker U1")["id"], "c")           # newest of b and c
+        self.assertIsNone(core.library_match(old, "Lanai_Lighting_Clip_Standard_v3_3", "Snapmaker U1"))
+        self.assertIsNone(core.library_match(old, "lip", "Snapmaker U1"))   # short names never match inside others
+
     def test_cc2_prints_a_kept_plate_from_the_roll_picked_in_the_dialog(self):
         self.assertTrue(self._slice_and_save(gcode=CC2_GCODE)["ok"])
         (entry,) = self.app.library()
@@ -4040,6 +4095,27 @@ class PanelDialogTests(unittest.TestCase):
 
     def _sent(self, command):
         return [m for m in self.page.evaluate("window.__sent") if m.get("command") == command]
+
+    def test_the_repeat_hints_show_and_show_it_opens_the_library(self):
+        path = write(self.tmp.name, ".1.0.gcode", U1_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"]))
+        self.app.runs.runs += [{"id": "r%d" % age, "printer_id": self.p_u1["id"], "printer": "U1 #1", "file": "rail clip_20261201-000000.gcode",
+                                "item": "rail clip", "started_at": time.time() - age * 3600, "result": "finished"} for age in (40, 20)]
+        self.app.runs._save()
+        self._show_state()
+        self.assertIn("Sent 2 times before and not in the library", self.page.inner_text("#job"))
+        self.app.handle({"command": "library_save", "job_id": self.app.jobs[0]["id"], "item": "Rail clips", "parts": 4})
+        kept = self.app.library()[0]["md5"]
+        path = write(self.tmp.name, ".1.0.gcode", U1_GCODE + "; again\n")
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs and all(j["ready"] and j.get("md5") not in (None, kept) for j in self.app.jobs)))
+        self._show_state()
+        text = self.page.inner_text("#job")
+        self.assertIn("In the library as Rail clips", text)
+        self.assertNotIn("Sent 2 times", text)
+        self.page.click("[data-lib-show]")
+        self.assertEqual(self.page.input_value("#lib-search"), "Rail clips")
 
     def test_cc2_card_dialog_offers_the_roll_and_sends_the_one_picked(self):
         self._slice(CC2_GCODE)                         # one filament: slot 2

@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from core import (DebugLog, debug, debug_trace, debug_printer_text, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, EventLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
+from core import (send_index, send_batches, library_match, DebugLog, debug, debug_trace, debug_printer_text, set_debug_sink, videos_to_clean, newest_installed, record_version, version_key, RunLog, EventLog, run_result, toolhead_color_problem, count_objects, file_stamp, OrderBook, plan_order, CC2_MANY_FILES, KIND_CC1, KIND_MOONRAKER, DEBUG_LOG_HOURS, nozzle_mismatch, toolhead_problem, write_private, replace_private, StartLog, START_PENDING_S, NotStarted, host_of, file_md5, STORE_FILE, KIND_CC2, WATCHED_STATES, BedLog, FarmError, bed_needs_clearing, files_to_clean, rule_text,
                   storage_summary, old_list, PrinterStore, MaintenanceLog, MAINTENANCE_FILE, maint_entry, maint_hours_s, maint_count,
                   maint_task_state, clean_tasks, maint_catalog, maint_log_done, maint_log_outcome, outcome_stats, outcome_reason, can_start, job_filename, make_client, model_key, model_matches,
                   parse_gcode_meta, preset_to_printer, presets_to_printers, set_shared_dir, status_alert, strip_model_suffix, validate_printer, part_name)
@@ -206,6 +206,7 @@ class FarmApp:
         # clicking Slice on an unchanged plate does not slice (or export) again, so without this a cleared
         # plate could only come back by changing the model (2026-12-06). This window and session only.
         self.cleared = []
+        self._send_marker, self._send_index = None, {}   # Print history by plate name, for "sent before"
         self._saved_names = {}  # md5 of a kept plate -> its item name, refreshed with every snapshot
         self._clear_slice_dir()
         self._load_jobs()
@@ -800,6 +801,7 @@ class FarmApp:
             "plate": job.get("plate", 1),
             "objects": job.get("objects") or 0,
             "saved_as": self._saved_names.get(job.get("md5") or "", ""),
+            **self._repeat_hint(job),
             "chosen": job is self._chosen_plate(job.get("key")),
             "display_name": self._job_base_name(job), "summary": " · ".join(bits),
             "time_s": meta.get("time_s"), "filament_g": meta.get("filament_g"),
@@ -811,6 +813,18 @@ class FarmApp:
             "printers": [p["name"] for p in self.store.printers if model_matches(meta.get("printer_model"), p.get("model"))],
         }
 
+    def _repeat_hint(self, job):
+        """For a plate that is not in the library as this exact slice: how many times a plate of this name
+        was sent before it was sliced, and the library plate of the same name for this printer type, if
+        one is there. Both nudge toward sending from the library instead of slicing again."""
+        if job.get("stale") or self._saved_names.get(job.get("md5") or ""):
+            return {"sent_before": 0, "in_library": None}
+        name = self._job_base_name(job)
+        entry = library_match(self.library(), name, job["meta"].get("printer_model", ""))
+        return {"sent_before": send_batches(self._send_index, name, before=job.get("captured_at")),
+                "in_library": {"id": entry["id"], "item": entry.get("item", ""), "folder": entry.get("folder", ""),
+                               "saved": time.strftime("%b %d", time.localtime(entry.get("saved_at") or 0))} if entry else None}
+
     def snapshot(self):
         with self.lock:
             # Another OrcaSlicer window may have saved printers, orders or library plates since.
@@ -821,6 +835,10 @@ class FarmApp:
             if stamp != self._library_stamp:
                 self._library_stamp, self._library_cache = stamp, None
             self._saved_names = {e["md5"]: e.get("item", "") for e in self.library() if e.get("md5")}
+            self.runs.sync()          # for the "sent before" count on the sliced plates
+            marker = (len(self.runs.runs), self.runs.runs[-1].get("started_at") if self.runs.runs else None)
+            if marker != self._send_marker:
+                self._send_marker, self._send_index = marker, send_index(self.runs.runs)
             if self.jobs:
                 self._touch_slice_dir()
             job_for, plate_choices = {}, {}
@@ -1724,6 +1742,7 @@ class FarmApp:
         os.replace(target + ".part", target)
         meta = job["meta"]
         entry = {"id": entry_id, "item": item, "parts": parts, "folder": folder, "key": job.get("key", ""),
+                 "source": self._job_base_name(job),     # the name it was sliced under, to match later slices
                  "printer_model": meta.get("printer_model", ""), "time_s": meta.get("time_s"),
                  "filament_g": meta.get("filament_g"), "layers": meta.get("layers"),
                  "filaments": list(meta.get("filaments") or []), "nozzle_diameter": meta.get("nozzle_diameter"),
