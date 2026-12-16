@@ -592,9 +592,9 @@
       "<label class='field'>Type<select id='f-kind'>" +
         "<option value='moonraker'>Snapmaker U1 / Moonraker</option>" +
         "<option value='elegoo_cc2'>Elegoo Centauri Carbon 2</option>" +
-        "<option value='elegoo_cc1'>Elegoo Centauri Carbon (experimental, untested)</option></select></label>" +
-      "<p class='small warn' id='row-cc1' style='margin:4px 0 0'>Experimental: never run on a real Centauri Carbon by the developer. " +
-        "It checks status, uploads and starts prints; nothing else. Watch the first prints, and turn on the debug log in Settings (&#9881;) so you can report what happened.</p>" +
+        "<option value='elegoo_cc1'>Elegoo Centauri Carbon</option></select></label>" +
+      "<p class='small' id='row-cc1' style='margin:4px 0 0'>Tested by a user and confirmed to work. " +
+        "It checks status, uploads and starts prints; stored-file clean-up and time-lapse recordings are not supported yet. If something goes wrong, turn on the debug log in Settings (&#9881;) and report it.</p>" +
       "<label class='field'>IP address or host name<input id='f-address' value='" + esc(p.address) + "' placeholder='192.168.1.50'></label>" +
       // Codes are never sent to this page: an empty field keeps the one in use, typing replaces it.
       "<label class='field' id='row-code'>Access code<input id='f-code' type='password' autocomplete='off' value='' placeholder='" +
@@ -1452,7 +1452,7 @@
         "<input type='checkbox' data-pick='" + esc(p.id) + "'" + (selected[p.id] ? " checked" : "") + " title='Select for sending to several printers'>" +
         "<span class='dot " + esc(status.needs_clearing ? "paused" : status.state) + "'" + fold + "></span>" +
         "<span class='card-title'" + fold + ">" + esc(p.name) + "</span>" +
-        (p.kind === "elegoo_cc1" ? " <span class='tiny warn' title='Experimental support, never run on a real Centauri Carbon by the developer'>experimental</span>" : "") + "</div>" +
+        "</div>" +
         // Idle and free needs no label: the Available group and the green edge already say so.
         "<div class='row' style='gap:2px'>" + (look === "idle" && !refreshing[p.id] ? "" : "<span class='pill st-" + esc(look) + "'" + fold + ">" + esc(stateText) + "</span>") +
         (fold ? iconButton("up", "data-collapse", p.id, "Collapse") : "") +

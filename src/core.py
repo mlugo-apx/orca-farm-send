@@ -32,9 +32,9 @@ CC2_UPLOAD_TRIES = 5      # per piece, when the printer says busy (HTTP 429) or 
 CC2_UPLOAD_PAUSE = 3.0    # seconds before the first retry; grows with each one. The printer needed about 6 s.
 KIND_CC2 = "elegoo_cc2"
 KIND_MOONRAKER = "moonraker"
-KIND_CC1 = "elegoo_cc1"     # the first Centauri Carbon: experimental, never run on a real printer by the author
+KIND_CC1 = "elegoo_cc1"     # the first Centauri Carbon: tested by a user and confirmed to work (2026-12)
 KINDS = {KIND_CC2: "Elegoo Centauri Carbon 2 (ElegooLink)", KIND_MOONRAKER: "Moonraker / Klipper (Snapmaker U1)",
-         KIND_CC1: "Elegoo Centauri Carbon (experimental, untested)"}
+         KIND_CC1: "Elegoo Centauri Carbon"}
 
 
 class FarmError(Exception):
@@ -2043,7 +2043,7 @@ def _temp(block):
 
 
 # --------------------------------------------------------------------------------------
-# Elegoo Centauri Carbon (the first model): EXPERIMENTAL, never run on a real printer by the author
+# Elegoo Centauri Carbon (the first model): tested by a user and confirmed to work (2026-12); only status, upload and start
 # --------------------------------------------------------------------------------------
 #
 # Elegoo's SDCP over a WebSocket on port 3030, and a chunked HTTP upload. Built from OrcaSlicer's own

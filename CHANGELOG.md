@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Centauri Carbon (the first model) is no longer marked experimental.** A user tested it on their own printer and confirmed it works. The Add dialog lists it as "Elegoo Centauri Carbon", the note under it says what it does and doesn't do yet, and the "experimental" tag on its card is gone.
+
 ## 0.6.10
 
 - **Sliced plates say when they are repeats.** A plate you have sent before and never kept says **Sent 8 times before and not in the library**, next to its Save button. A plate with the same name as a library plate for that printer type says **In the library as ...** with **Show it**, which opens the Library on that plate, so next time it can go from there without slicing. Names match loosely (case, spaces, underscores and the file extension don't count) but version numbers do, so v3.2 and v3.3 stay apart. Plates saved from now on also remember the name they were sliced under, to match later slices of the same part whatever you named it in the library.
