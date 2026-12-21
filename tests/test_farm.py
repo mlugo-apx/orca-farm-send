@@ -754,6 +754,36 @@ class CC1Tests(unittest.TestCase):
         self.assertFalse(core.model_matches("Elegoo Centauri Carbon", "Elegoo Centauri Carbon 2"))
 
 
+class Cc2RemainingTimeTests(unittest.TestCase):
+    """The CC2 reports 0 seconds left while it heats and levels; that read as "done now"."""
+
+    def status(self, remaining, progress, filename="Clip_v3_2_PETG_2h57m_20261221-112018.gcode"):
+        return core.normalize_cc2_status({"machine_status": {"status": 2, "progress": progress},
+                                          "print_status": {"filename": filename, "remaining_time_sec": remaining}})
+
+    def test_zero_at_start_uses_the_time_in_the_file_name(self):
+        out = self.status(0, 0)
+        self.assertEqual(out["state"], "printing")
+        self.assertEqual(out["remaining_s"], 2 * 3600 + 57 * 60)
+
+    def test_zero_part_way_scales_the_file_name_time(self):
+        self.assertEqual(self.status(0, 50)["remaining_s"], (2 * 3600 + 57 * 60) // 2)
+
+    def test_zero_without_a_time_in_the_name_shows_no_time(self):
+        self.assertIsNone(self.status(0, 0, filename="nub12.8x6.4_v3_2.gcode")["remaining_s"])
+
+    def test_printer_figure_is_kept_when_it_has_one(self):
+        self.assertEqual(self.status(1200, 10)["remaining_s"], 1200)
+
+    def test_zero_at_the_very_end_stays_zero(self):
+        self.assertEqual(self.status(0, 99.5)["remaining_s"], 0)
+
+    def test_file_name_times(self):
+        self.assertEqual(core.filename_duration("a_PETG_25m_20261217-090907.gcode"), 25 * 60)
+        self.assertEqual(core.filename_duration("/x/b_1d2h03m_2026.gcode"), 26 * 3600 + 180)
+        self.assertIsNone(core.filename_duration("laura_clip_W136.53_H25.80_nub12.8x6.4_v3.gcode"))
+
+
 class MoonrakerTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeMoonraker()

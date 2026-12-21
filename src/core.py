@@ -1887,6 +1887,12 @@ def moonraker_reason(exception):
     return "%s (error %s-%s-%s)" % (message, _digits(ident), _digits(index), _digits(code))
 
 
+def filename_duration(filename):
+    """Seconds from the print time OrcaSlicer puts in a G-code name ("clip_PETG_2h57m_2026...")."""
+    found = re.findall(r"(?:^|_)((?:\d+d)?(?:\d+h)?\d+m)(?=[_.])", os.path.basename(filename or ""))
+    return _parse_duration(found[-1]) if found else None
+
+
 def normalize_cc2_status(info):
     machine = info.get("machine_status") or {}
     job = info.get("print_status") or {}
@@ -1909,6 +1915,11 @@ def normalize_cc2_status(info):
         remaining = job.get("remaining_time_sec")
         if isinstance(remaining, (int, float)):
             out["remaining_s"] = int(remaining)
+        # While it heats and levels the CC2 reports 0 seconds left, which read as "done now".
+        # Until it is nearly finished, trust the slicer's time in the file name, or show none.
+        if not out["remaining_s"] and (out["progress"] or 0) < 99:
+            estimate = filename_duration(out["filename"])
+            out["remaining_s"] = int(estimate * (1 - (out["progress"] or 0) / 100.0)) if estimate else None
         sub = job.get("state") or ""
         if str(sub).lower() in ("paused", "pausing"):
             out["state"], out["state_text"] = "paused", "Paused"
