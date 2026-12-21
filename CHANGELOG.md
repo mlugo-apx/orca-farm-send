@@ -2,7 +2,7 @@
 
 ## 0.6.11
 
-- **Fixed: a Centauri Carbon 2 card said "0m left" and "done" at the current time while the printer was still heating and leveling.** The CC2 reports 0 seconds left at that stage. Until a print is nearly done, Farm Send now uses the print time in the file name instead (as it already did for the U1), or shows no time rather than a wrong one.
+- **Fixed: a Centauri Carbon 2 card said "0m left" and "done" at the current time while the printer was still heating and leveling.** The CC2 reports 0 seconds left at that stage. Until a print is nearly done, Farm Send now uses the slicer's print time from the file name instead (the U1 cards already use the slicer's estimate), or shows no time rather than a wrong one.
 - **Centauri Carbon (the first model) is no longer marked experimental.** A user tested it on their own printer and confirmed it works. The Add dialog lists it as "Elegoo Centauri Carbon", the note under it says what it does and doesn't do yet, and the "experimental" tag on its card is gone.
 
 ## 0.6.10
