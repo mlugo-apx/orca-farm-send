@@ -153,7 +153,7 @@ A Centauri Carbon 2 holding 250 or more files shows a warning on its card: uploa
 
 Added in 0.4.0 at a user's request, written from OrcaSlicer's own Elegoo upload code (`ElegooLink.cpp`), Elegoo's `elegoo-link` SDK and Elegoo's protocol notes. Tested by a user and confirmed to work (December 2026). More reports are welcome, good or bad.
 
-What it does: live status (state, progress, time left, temperatures), upload, start (with bed leveling and time-lapse from the send dialog, and the plate type read from the G-code), and Bed cleared like every other printer. Add it with **Add** and the type "Elegoo Centauri Carbon (experimental, untested)", or **Import** a printer preset for it. It has no access code.
+What it does: live status (state, progress, time left, temperatures), upload, start (with bed leveling and time-lapse from the send dialog, and the plate type read from the G-code), and Bed cleared like every other printer. Add it with **Add** and the type "Elegoo Centauri Carbon", or **Import** a printer preset for it. It has no access code.
 
 What it does not do yet: stored-file counts, clean-up, time-lapse recordings, printing only some parts of a plate, and picking a Canvas roll (multi-color plates print as the printer maps them). Those use printer commands that, sent wrong, can crash the printer's control program, so this version never sends them.
 
