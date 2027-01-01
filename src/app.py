@@ -49,6 +49,14 @@ def _short_duration(seconds):
     return ("%dh%02dm" % (hours, minutes)) if hours else ("%dm" % max(1, minutes))
 
 
+def quiet_idle(text):
+    """An idle printer whose bed was cleared reads just "Idle". A Snapmaker U1 says "(last print complete)" until
+    its finish screen is tapped and a Centauri Carbon 2 never says it, so after Bed cleared the note only made
+    the same state read differently from printer to printer (0.6.12 and older)."""
+    text = str(text or "")
+    return "Idle" if text.lower().startswith("idle (last print") else text
+
+
 class WorkerPool:
     """A fixed set of background threads that run the plugin's network and file work.
 
@@ -162,7 +170,7 @@ class FarmApp:
         self.endings = {}         # printer id -> how its last print ended, as this window saw it
         self._newer_at = 0.0
         record_version(storage_dir, self.version())
-        self.beds = BedLog(os.path.join(storage_dir, "farm_send_beds.json"))
+        self.beds = BedLog(os.path.join(storage_dir, "farm_send_beds.json"), fail_closed=True)
         self.orders = OrderBook(os.path.join(storage_dir, "farm_send_orders.json"))
         self.runs = RunLog(os.path.join(storage_dir, "farm_send_runs.json"))
         self.events = EventLog(os.path.join(storage_dir, "farm_send_events.json"))
@@ -1112,6 +1120,8 @@ class FarmApp:
             status = self.status.get(printer_id)
             if status is not None:
                 status = dict(status, needs_clearing=False)
+                if status.get("state") == "idle":
+                    status["state_text"] = quiet_idle(status.get("state_text"))
                 status.pop("notice", None)
                 self.status[printer_id] = status
         self._save_notices()          # also when this window had no note: another window may have saved one
@@ -1133,6 +1143,11 @@ class FarmApp:
             self.runs.reason(printer_id, outcome_reason(ended, reason), ended_file)
         if noted is not None:
             self.post({"command": "maintenance", "id": printer_id, "maintenance": self._maint_view(printer, noted)})
+        elif ended:
+            # 0.6.12 and older dropped this without a word when the maintenance file was busy or unreadable.
+            self._notify("error", "Farm Send: %s: how the last print ended could not be saved to the maintenance "
+                         "record (the file is busy in another OrcaSlicer window or cannot be read). Print history "
+                         "has it." % printer.get("name", ""))
         if message.get("good") is not None:
             # This bed held a plate of an order: how many came out good. Counted after the bed is cleared (a
             # count that fails never keeps a bed from being cleared) and outside self.lock, since it waits
@@ -1433,12 +1448,20 @@ class FarmApp:
         # same as a connection that never opened). done: the start succeeded and the order plate was handed
         # to confirm (which may still fail; that is reported, not retried).
         began = sent = done = succeeded = refused = limit_failed = False
+        run_id = None
         job = None
         remote = ""
         try:
             if not os.path.exists(snapshot["path"]):
                 raise FarmError("That sliced plate was replaced by a newer slice. Send again.")
             client = make_client(printer)
+            if printer.get("kind") == KIND_CC2:
+                # A CC2 refuses files while it prints (a bare HTTP 400 after the whole upload): say so first.
+                now_state = client.status()
+                if now_state.get("state") != "idle":
+                    raise NotStarted("Not sent: a Centauri Carbon 2 takes files only when idle, and %s is %s. "
+                                     "Send it when the print is done." % (name, str(now_state.get(
+                                         "state_text") or now_state.get("state") or "busy").lower()))
             last = [0.0]
 
             def progress(sent, total):
@@ -1471,13 +1494,21 @@ class FarmApp:
                 raise FarmError("Uploaded, but not started: %s ran a print Farm Send did not see since its bed was "
                                 "cleared. Check the bed, then click Bed cleared." % name)
             # No other window starts on this printer meanwhile; ref and job let any window settle the order plate.
-            self.starts.begin(printer_id, remote, ref=(order or {}).get("ref"), job=job)
+            self.starts.begin(printer_id, remote, ref=(order or {}).get("ref"), job=job, keep=bool(snapshot.get("keep")))
             began = True
             # Which filament numbers the file prints with: a CC2 is told which roll each one uses.
             extra = {}
             if printer.get("kind") == KIND_CC1:
                 # The Centauri Carbon is told which plate is on the bed; the slicer wrote it into the file.
                 extra["bed_type"] = parse_gcode_meta(snapshot["path"]).get("bed_type") or ""
+            # Print history gets the print before the request, so a crash after it still leaves a record
+            # (0.6.12 and older wrote it after the start). A start that certainly did not happen removes it.
+            try:
+                run_id = self.runs.start(printer, remote, item=snapshot.get("item") or snapshot.get("name") or "",
+                                         parts=snapshot.get("parts"), kept=snapshot.get("keep"),
+                                         source=snapshot.get("source", "sliced"), toolhead=snapshot.get("toolhead"))
+            except Exception:       # noqa: BLE001 - a history write never stops a print
+                debug("error", "print history before start: %s" % debug_trace())
             sent = True
             how = client.start_print(remote, dict(options or {}, filament_slots=[s for s in snapshot.get("slots") or [] if s], **extra))
             note = ""
@@ -1510,10 +1541,9 @@ class FarmApp:
                 except Exception as error:      # noqa: BLE001 - the print started; never report it as failed
                     self._notify("error", "Farm Send: %s started, but the order could not be updated (%s). "
                                  "Check the order's count." % (name, error))
+                if snapshot.get("keep"):
+                    self.starts.clear(printer_id)      # the status reads left this plate to us: settled now
                 self.post_state()
-            self.runs.start(printer, remote, item=snapshot.get("item") or snapshot.get("name") or "", parts=snapshot.get("parts"),
-                            kept=snapshot.get("keep"), source=snapshot.get("source", "sliced"),
-                            toolhead=snapshot.get("toolhead"))
             succeeded = True
             self._set_send(printer_id, False, "Started %s%s" % (label, note), ok=True, started=True, file=remote)
             self._notify("info", "Farm Send: %s started printing %s" % (name, label))
@@ -1554,6 +1584,8 @@ class FarmApp:
                         self.starts.uncertain(printer_id, remote, ref=(order or {}).get("ref"), job=job)
                     else:
                         self.starts.clear(printer_id)        # nothing started: the printer is free again
+                if run_id and not succeeded and not uncertain and not limit_failed:
+                    self.runs.drop(run_id)                   # certainly not started: no print to record
                 if order and not done:
                     if limit_failed:
                         # The part-skip could not be confirmed and the print was cancelled: parts may be on
@@ -2043,7 +2075,10 @@ class FarmApp:
         self.post_state()
 
     def _cmd_order_delete(self, message):
-        self.orders.delete(message.get("id"))
+        try:
+            self.orders.delete(message.get("id"))
+        except FarmError as error:
+            self._notify("error", "Farm Send: %s" % error)
         self.post_state()
 
     def _cmd_save_toolhead_names(self, message):
@@ -2382,7 +2417,9 @@ class FarmApp:
                     entry = entry or maint_entry(other.get("kind"), now, other.get("model") or "")
                     entry["tasks"] = clean_tasks(tasks, entry.get("tasks"), maint_hours_s(entry), now, trust_ids=True)
                     return entry
-                self.maint.change(other["id"], share)
+                if self.maint.change(other["id"], share) is None:
+                    self._notify("error", "Farm Send: the task list could not be copied to %s (the maintenance file "
+                                 "is busy or cannot be read). Save again." % other.get("name", ""))
         self.post_state()
         self.check_maintenance(force=True, only=printer["id"])
 
@@ -2589,6 +2626,10 @@ class FarmApp:
             seen = None
         # Only this start's own file counts: a print started at the screen meanwhile is not it.
         started = bool(seen is not None and ours and os.path.basename(seen) == ours)
+        if started and ref and entry.get("keep") and not StartLog.expired(entry):
+            # The sending window is still telling the printer which parts to skip; only it knows how many the
+            # printer kept. Confirming here would count the planned number (0.6.12 and older did).
+            return
         try:
             if started:
                 if ref:
@@ -2680,6 +2721,8 @@ class FarmApp:
                         self.beds.set(printer_id, True)
                         debug("bed", "%s: a job ran unseen since the bed was cleared" % printer.get("name", ""))
             status["needs_clearing"] = status.get("state") == "idle" and bool(self.beds.get(printer_id))
+            if status.get("state") == "idle" and not status["needs_clearing"]:
+                status["state_text"] = quiet_idle(status.get("state_text"))
             if ended:
                 self.endings[printer_id] = ended
             elif status.get("state") in ("printing", "paused"):

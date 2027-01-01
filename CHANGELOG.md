@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.6.13
 
+Fixes found while planning the print queue; each could make Farm Send's records wrong in a rare case.
+
+- **An order counts the parts the printer actually kept.** When a Snapmaker U1 was told to print only some parts of an order plate, a status read in any window could record the plate at the planned number before the printer said how many it kept, and the real count was then ignored. The plate now waits for the sending window's count.
+- **A damaged or unreadable "clear the bed first" file can no longer make a bed look clear.** It loaded as empty, and the next save wrote the empty copy over it. Now every printer reads "clear the bed first" until you click Bed cleared, and nothing is written over a file that cannot be read.
+- **An unreadable start record refuses the start instead of being written over.** That record keeps two OrcaSlicer windows from starting on one printer at once; writing over it could lose another window's start in progress.
+- **An order can't be deleted while one of its plates is being started** on a printer. Before, the start then confirmed into an order that no longer existed.
+- **Sending to a busy Centauri Carbon 2 says why before uploading.** It takes files only when idle; before, the whole file went up and the printer answered a bare "HTTP 400".
+- **Print history gets a print before it is started**, so a crash at that moment can't leave a print unrecorded. A start the printer refuses removes it again.
+- **A Bed cleared answer that can't be saved to the maintenance record is reported** (the file busy in another window or unreadable), instead of being dropped without a word. The same for copying a task list to another printer of the model.
+- **After Bed cleared, an idle printer just says "Idle".** A Snapmaker U1 said "Idle (last print complete)" until its finish screen was tapped, while a Centauri Carbon 2 never says it, so the same state read differently from printer to printer.
 - **Counted print hours say how they are counted.** A printer whose hours Farm Send counts from a figure you entered (Centauri Carbon 2, Centauri Carbon) counts each print from start to end, heating and leveling included, so after a few weeks it runs a little ahead of the printer's own screen (about 15 minutes a print on a CC2). Its maintenance window now says so and suggests re-entering the screen's figure under Edit now and then.
 
 ## 0.6.12

@@ -1798,6 +1798,51 @@ class LibraryTests(unittest.TestCase):
         self.assertNotIn("notice", self.app.status[pid])
         self.assertFalse(self.app.status[pid]["needs_clearing"])
 
+    def test_a_busy_cc2_is_told_it_takes_files_only_when_idle_before_any_upload(self):
+        # R2.5 (0.6.13): the whole file went up and the printer answered a bare HTTP 400.
+        path = write(self.tmp.name, ".1.0.gcode", CC2_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"]))
+        pid = self.p_cc2["id"]
+        self.cc2.status_code, self.cc2.progress = 2, 40
+        self._status(self.p_cc2)
+        self.app.handle({"command": "send", "printer_ids": [pid], "start": False, "options": {}})
+        self.assertTrue(wait_for(lambda: not self.app.sends.get(pid, {"active": True})["active"]))
+        sent = self.app.sends[pid]
+        self.assertFalse(sent["ok"])
+        self.assertIn("takes files only when idle", sent["text"])
+        self.assertEqual(self.cc2.files, {})
+        self.cc2.status_code, self.cc2.progress = 1, None
+        self._status(self.p_cc2)
+        self.app.handle({"command": "send", "printer_ids": [pid], "start": False, "options": {}})
+        self.assertTrue(wait_for(lambda: self.app.sends[pid].get("ok")), self.app.sends[pid])
+
+    def test_print_history_gets_the_print_before_the_start_and_loses_it_if_refused(self):
+        # R2.6 (0.6.13): the entry was written after the start, so a crash in between left no record.
+        path = write(self.tmp.name, ".1.0.gcode", CC2_GCODE)
+        self.app.on_slice_started(); self.app.on_gcode_exported(path, "")
+        self.assertTrue(wait_for(lambda: self.app.jobs[0]["ready"]))
+        pid = self.p_cc2["id"]
+        seen = []
+        real = core.ElegooCC2.start_print
+        def refuse(client, *args, **kwargs):
+            seen.append([r.get("file") for r in self.app.runs.runs if r.get("printer_id") == pid])
+            raise core.NotStarted("Not started: the printer refused it")
+        core.ElegooCC2.start_print = refuse
+        self.addCleanup(setattr, core.ElegooCC2, "start_print", real)
+        self._status(self.p_cc2)
+        before = len(self.app.runs.runs)
+        self.app.handle({"command": "send", "printer_ids": [pid], "start": True, "options": {}})
+        self.assertTrue(wait_for(lambda: not self.app.sends.get(pid, {"active": True})["active"]))
+        self.assertFalse(self.app.sends[pid]["ok"])
+        self.assertTrue(seen and seen[0], seen)                            # written before the request
+        self.assertEqual(len(self.app.runs.runs), before)                  # and removed: nothing started
+        core.ElegooCC2.start_print = real
+        self._status(self.p_cc2)
+        self.app.handle({"command": "send", "printer_ids": [pid], "start": True, "options": {}})
+        self.assertTrue(wait_for(lambda: self.app.sends[pid].get("started")), self.app.sends[pid])
+        self.assertEqual(len(self.app.runs.runs), before + 1)
+
     def test_a_sliced_plate_does_not_start_on_a_printer_holding_another_material(self):
         # 2026-11-29: clips sliced for PLA started on both CC2s, which held PETG on every roll.
         def slice_cc2(material):
@@ -2301,6 +2346,39 @@ class AppTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.app.snapshot()["order_plates"].get(pid, {}).get("parts") == 24))
         self.assertIsNone(self.app.starts.entry(pid))
 
+    def test_a_status_read_leaves_a_part_skip_plate_to_the_sending_window(self):
+        # R2.1 (0.6.13): a read that saw the printer printing confirmed the plate with the planned count
+        # before the sending window learnt how many parts the printer kept.
+        pid = self.p_u1["id"]
+        order = self._order(30)
+        self.app.orders.reserve(order["id"], pid, "U1 #1", 24, "ref-k")
+        self.app.starts.begin(pid, "clip.gcode", ref="ref-k", job=None, keep=True)
+        self.app._settle_start(pid, {"state": "printing", "filename": "clip.gcode"}, time.time() + 1)
+        plate = self.app.orders._plates("ref-k")[0]
+        self.assertEqual(plate["state"], "reserved")                    # not counted at the planned 24
+        self.assertIsNotNone(self.app.starts.entry(pid))
+        self.app.orders.confirm("ref-k", parts=18, filename="clip.gcode")   # the window's own count
+        self.assertEqual(self.app.orders._plates("ref-k")[0]["parts"], 18)
+        # Without a part skip, the read settles it as before.
+        self.app.starts.clear(pid)
+        self.app.orders.reserve(self._order(10)["id"], self.p_u1b["id"], "U1 #2", 10, "ref-n")
+        self.app.starts.begin(self.p_u1b["id"], "plain.gcode", ref="ref-n", job=None)
+        self.app._settle_start(self.p_u1b["id"], {"state": "printing", "filename": "plain.gcode"}, time.time() + 1)
+        self.assertEqual(self.app.orders._plates("ref-n")[0]["state"], "printing")
+
+    def test_an_order_being_started_cannot_be_deleted(self):
+        # R2.4 (0.6.13): the delete went through and the start then confirmed into a missing order.
+        order = self._order(30)
+        self.app.orders.reserve(order["id"], self.p_u1["id"], "U1 #1", 24, "ref-d")
+        notes = []
+        self.app._notify = lambda level, text: notes.append((level, text))
+        self.app.handle({"command": "order_delete", "id": order["id"]})
+        self.assertTrue(self.app.orders.get(order["id"]))
+        self.assertTrue(any("being started on U1 #1" in text for level, text in notes), notes)
+        self.app.orders.confirm("ref-d", filename="w.gcode")             # started: now it can go
+        self.app.handle({"command": "order_delete", "id": order["id"]})
+        self.assertIsNone(self.app.orders.get(order["id"]))
+
     def test_a_refused_pick_does_not_spoil_the_rest_of_the_plan(self):
         self._fresh_status(self.p_u1); self._fresh_status(self.p_u1b)
         entry = self._library_widget()
@@ -2322,6 +2400,31 @@ class AppTests(unittest.TestCase):
         self.u1.state = "standby"                                    # cancelled before extruding
         self.assertFalse(self._fresh_status(self.p_u1)["needs_clearing"])
         self.assertEqual(self.app.bed_jobs.get(pid), "000002")
+
+    def test_a_bed_cleared_outcome_that_cannot_be_saved_is_reported(self):
+        # R2.6 (0.6.13): a maintenance write that timed out (the stop reason) was dropped without a word.
+        pid = self.p_u1["id"]
+        self._fresh_status(self.p_u1)
+        with self.app.lock:
+            self.app.status[pid] = dict(self.app.status[pid], ended="cancelled", last_job_file="clip.gcode")
+        notes = []
+        self.app._notify = lambda level, text: notes.append((level, text))
+        held = core._FileLock(self.app.maint.path + ".lock")
+        self.assertTrue(held.acquire(2))                    # another window holds the maintenance file
+        try:
+            self.app.handle({"command": "bed_cleared", "id": pid, "reason": "other"})
+        finally:
+            held.release()
+        self.assertTrue(any("could not be saved to the maintenance record" in t for _, t in notes), notes)
+
+    def test_after_bed_cleared_an_idle_u1_reads_just_idle(self):
+        # 2026-12-21: U1-1 read "Idle (last print complete)" while CC2-1, equally cleared, read "Idle".
+        pid = self.p_u1["id"]
+        self.u1.state = "complete"
+        self.assertEqual(self._fresh_status(self.p_u1)["state_text"], "Idle (last print complete)")
+        self.app.handle({"command": "bed_cleared", "id": pid})
+        self.assertEqual(self.app.status[pid]["state_text"], "Idle")
+        self.assertEqual(self._fresh_status(self.p_u1)["state_text"], "Idle")        # and on the next reads
 
     def test_bed_cleared_without_a_job_number_starts_afresh(self):
         pid = self.p_u1["id"]
@@ -2725,6 +2828,60 @@ class AppTests(unittest.TestCase):
         [t.start() for t in threads]; [t.join() for t in threads]
         fresh = core.BedLog(path)
         self.assertEqual([k for p in "abc" for k in ["%s%d" % (p, i) for i in range(60)] if fresh.get(k) is not True], [])
+
+    def test_a_damaged_or_unreadable_beds_file_never_makes_a_bed_look_clear(self):
+        # R2.2 (0.6.13): a damaged file loaded as empty, and the next save wrote the empty copy over it.
+        path = os.path.join(self.folder.name, "hurt_beds.json")
+        with open(path, "w") as handle:
+            handle.write('{"p1": true, "p2": fal')                      # cut short
+        beds = core.BedLog(path, fail_closed=True)
+        self.assertIs(beds.get("p1"), True)
+        self.assertIs(beds.get("p2"), True)                          # unknown after the damage: clear it first
+        beds.set("p2", False)                                        # Bed cleared
+        fresh = core.BedLog(path, fail_closed=True)
+        self.assertEqual((fresh.get("p1"), fresh.get("p2")), (True, False))
+        self.assertTrue([n for n in os.listdir(self.folder.name) if n.startswith("hurt_beds.json.damaged-")])
+        # Other one-value-per-printer files (cleanup times, job ids) keep their old meaning: damaged = none.
+        other = os.path.join(self.folder.name, "hurt_jobs.json")
+        with open(other, "w") as handle:
+            handle.write("{nope")
+        self.assertIsNone(core.BedLog(other).get("p1"))
+        # Cannot be read at all (no read permission): every bed needs clearing, and nothing is written over it.
+        blocked = os.path.join(self.folder.name, "blocked_beds.json")
+        with open(blocked, "w") as handle:
+            handle.write('{"p1": true, "p9": true}')
+        os.chmod(blocked, 0)
+        self.addCleanup(os.chmod, blocked, 0o600)
+        stuck = core.BedLog(blocked, fail_closed=True)
+        self.assertIs(stuck.get("p1"), True)
+        stuck.set("p1", False)
+        os.chmod(blocked, 0o600)
+        with open(blocked) as handle:
+            self.assertEqual(json.load(handle), {"p1": True, "p9": True})
+
+    def test_an_unreadable_start_record_refuses_a_start_instead_of_writing_over_it(self):
+        # R2.3 (0.6.13): an unreadable file read as empty and begin() saved over other windows' pending starts.
+        path = os.path.join(self.folder.name, "blocked_starts.json")
+        with open(path, "w") as handle:
+            json.dump({"other": {"at": time.time(), "file": "a.gcode", "uncertain": False}}, handle)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        starts = core.StartLog(path)
+        with self.assertRaises(core.FarmError) as caught:
+            starts.begin("p1", "b.gcode")
+        self.assertIn("cannot be read", str(caught.exception))
+        starts.uncertain("other", "a.gcode")                          # a change is dropped, not written over it
+        os.chmod(path, 0o600)
+        with open(path) as handle:
+            self.assertEqual(list(json.load(handle)), ["other"])
+        # Damaged: moved aside, this start refused once, the next one goes.
+        with open(path, "w") as handle:
+            handle.write('{"other": {"at": 1')
+        with self.assertRaises(core.FarmError) as caught:
+            starts.begin("p1", "b.gcode")
+        self.assertIn("set aside", str(caught.exception))
+        starts.begin("p1", "b.gcode")
+        self.assertEqual(starts.entry("p1")["file"], "b.gcode")
 
     def test_print_history_keeps_what_two_windows_wrote_at_the_same_time(self):
         path = os.path.join(self.folder.name, "race_runs.json")

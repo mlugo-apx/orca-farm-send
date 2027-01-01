@@ -3486,7 +3486,14 @@ class OrderBook:
         return order
 
     def delete(self, order_id):
+        """Remove an order; refused while one of its plates is being started (reserved and not stale), whose
+        start would otherwise confirm into an order that no longer exists (0.6.12 and older)."""
         def change():
+            order = self.get(order_id)
+            if order and any(p.get("state") == "reserved" and not self.stale(p) for p in order["plates"]):
+                raise FarmError("Not deleted: a plate of this order is being started on %s. Delete it once the "
+                                "start has finished." % next(p.get("printer_name") or "a printer" for p in order["plates"]
+                                                             if p.get("state") == "reserved"))
             self.orders = [o for o in self.orders if o["id"] != order_id]
         self._changing(change)
 
@@ -3699,6 +3706,15 @@ class RunLog:
         self._save()
         return run["id"]
 
+    def drop(self, run_id):
+        """Remove a run noted before a start that then certainly did not happen."""
+        with self._writing():
+            self._sync()
+            kept = [run for run in self.runs if run.get("id") != run_id]
+            if len(kept) != len(self.runs):
+                self.runs = kept
+                self._save()
+
     def _open_run(self, printer_id):
         return next((run for run in reversed(self.runs) if run.get("printer_id") == printer_id), None)
 
@@ -3871,11 +3887,20 @@ class StartLog:
     def __init__(self, path):
         self.path = path
 
-    def _read(self):
+    def _read(self, strict=False):
+        """The noted starts. strict (before a write): a file that cannot be read raises FarmError instead of
+        reading as empty, so no write replaces other windows' pending starts (0.6.12 and older did), and a
+        damaged one (moved aside) refuses this once, since a pending start may have been in it."""
         try:
             data = read_store(self.path)
-        except StoreUnreadable:
+        except StoreUnreadable as error:
+            if strict:
+                raise FarmError("Not started: Farm Send's start record cannot be read (%s), so it cannot tell whether "
+                                "another OrcaSlicer window is starting a print there." % error)
             data = None
+        if strict and read_store.damaged:
+            raise FarmError("Not started: Farm Send's start record was damaged and set aside as %s. Check that no other "
+                            "OrcaSlicer window is starting a print on this printer, then send again." % read_store.damaged)
         return data if isinstance(data, dict) else {}
 
     @staticmethod
@@ -3893,15 +3918,16 @@ class StartLog:
         entry = self.entry(printer_id)
         return None if entry is None or self.expired(entry, now) else entry
 
-    def begin(self, printer_id, filename, now=None, ref=None, job=None):
+    def begin(self, printer_id, filename, now=None, ref=None, job=None, keep=False):
         """Claim the printer for one start, or raise FarmError when a start is already pending there.
         ref: the order plate reserved for it; job: the printer's newest job id before it. With them the status
-        reads can settle the order plate even if this window closes before it does."""
+        reads can settle the order plate even if this window closes before it does. keep: the printer is told to
+        skip parts after the start, so only this window knows the count; the reads leave the plate to it."""
         lock = _FileLock(self.path + ".lock")
         if not lock.acquire(2):
             raise FarmError("Not started: another OrcaSlicer window is starting a print on this printer.")
         try:
-            data = self._read()
+            data = self._read(strict=True)
             now = time.time() if now is None else now
             entry = data.get(printer_id)
             if isinstance(entry, dict) and not self.expired(entry, now):
@@ -3910,7 +3936,7 @@ class StartLog:
                                 "printing yet. Check the printer; this clears when it prints, or after %d minutes." % (
                                     when, " (the reply was lost, so it may be printing)" if entry.get("uncertain") else "",
                                     START_PENDING_S // 60))
-            data[printer_id] = {"at": now, "file": filename, "uncertain": False, "ref": ref, "job": job}
+            data[printer_id] = {"at": now, "file": filename, "uncertain": False, "ref": ref, "job": job, "keep": bool(keep)}
             try:
                 replace_private(self.path, json.dumps(data))
             except OSError as error:
@@ -3925,7 +3951,7 @@ class StartLog:
             debug("start", "start log busy: change for a printer not written")
             return
         try:
-            data = self._read()
+            data = self._read(strict=True)
             if entry is None:
                 old = data.get(printer_id)
                 if not isinstance(old, dict):
@@ -3936,6 +3962,8 @@ class StartLog:
             else:
                 data[printer_id] = entry
             replace_private(self.path, json.dumps(data))
+        except FarmError as error:
+            debug("start", "start log not changed: %s" % error)
         except OSError:
             pass
         finally:
@@ -3964,10 +3992,18 @@ class BedLog:
 
     A change is read, made and written under a thread lock and an OS file lock, from the file as it is
     then. Without them a status read and a send in one window, or two windows, each wrote back their
-    older copy and lost the other's change: a "clear the bed first" flag could vanish (2026-12-14)."""
+    older copy and lost the other's change: a "clear the bed first" flag could vanish (2026-12-14).
 
-    def __init__(self, path):
+    fail_closed (the beds file): a file that cannot be read, or was damaged and moved aside, must not make a
+    bed that held parts look never seen. While it cannot be read every printer reads "clear the bed first"
+    and nothing is written over it; after damage, each printer reads so until it gets a value again
+    (0.6.12 and older started from empty and wrote that over the file)."""
+
+    DAMAGED = "_damaged"
+
+    def __init__(self, path, fail_closed=False):
         self.path, self._stamp, self._beds = path, None, {}
+        self.fail_closed, self.unreadable = fail_closed, False
         self._lock = threading.RLock()
 
     def _load(self):
@@ -3976,22 +4012,31 @@ class BedLog:
             stamp = (info.st_mtime_ns, info.st_size)
         except OSError:
             stamp = None
-        if stamp == self._stamp:
+        if stamp == self._stamp and not self.unreadable:
             return
-        self._stamp, self._beds = stamp, {}
         if stamp is None:
+            self._stamp, self._beds, self.unreadable = None, {}, False
             return
         try:
-            with open(self.path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            if isinstance(data, dict):
-                self._beds = {str(key): value for key, value in data.items() if isinstance(value, (bool, int, float, str))}
-        except (OSError, ValueError):
-            pass
+            data = read_store(self.path)
+        except StoreUnreadable:
+            self.unreadable = True          # keep what this window had; never save over the file
+            return
+        self.unreadable = False
+        self._stamp, self._beds = stamp, {}
+        if read_store.damaged:
+            if self.fail_closed:
+                self._beds = {self.DAMAGED: time.time()}
+                self._write()
+            return
+        if isinstance(data, dict):
+            self._beds = {str(key): value for key, value in data.items() if isinstance(value, (bool, int, float, str))}
 
     def get(self, printer_id):
         with self._lock:
             self._load()
+            if self.fail_closed and (self.unreadable or (self.DAMAGED in self._beds and printer_id not in self._beds)):
+                return True
             return self._beds.get(printer_id)
 
     def _change(self, change):
@@ -4002,6 +4047,8 @@ class BedLog:
             try:
                 self._stamp = None          # read afresh: another window may have written since
                 self._load()
+                if self.unreadable:
+                    return                  # writing now would replace a file that may hold other values
                 if change(self._beds):
                     self._write()
             finally:
