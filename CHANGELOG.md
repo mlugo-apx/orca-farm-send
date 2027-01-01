@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Counted print hours say how they are counted.** A printer whose hours Farm Send counts from a figure you entered (Centauri Carbon 2, Centauri Carbon) counts each print from start to end, heating and leveling included, so after a few weeks it runs a little ahead of the printer's own screen (about 15 minutes a print on a CC2). Its maintenance window now says so and suggests re-entering the screen's figure under Edit now and then.
+
 ## 0.6.12
 
 - **Maintenance tab: a cleaner Tasks table.** Each printer's row now shows how many tasks are waiting ("4 soon" in orange, "2 due" in red, "ok") and when the soonest one falls due ("in 1.8 d", or "3 d late"). Hover a row to see which tasks they are; click anywhere on the row to open the printer and mark them Done (×, Esc or a click outside closes it).

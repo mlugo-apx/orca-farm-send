@@ -4159,6 +4159,19 @@ class PanelDialogTests(unittest.TestCase):
         self.page.keyboard.press("Escape")
         self.assertEqual(self.page.inner_text("#dialog"), "")
 
+    def test_counted_hours_say_they_run_ahead_of_the_printer_screen(self):
+        # 2027-01-01: both CC2s read ~15 h above their screens after 60 prints (heating and leveling counted).
+        state = json.loads(json.dumps(self.app.snapshot()))
+        state["maintenance"][self.p_cc2["id"]] = {"hours": 1500, "mode": "counted", "base_set": True, "base_h": 1400,
+                                                  "base_at": time.time() - 86400, "counted_h": 100, "tasks": []}
+        self.page.evaluate("s => window.__recv(s)", state)
+        self.page.click("button[data-tab='upkeep']")
+        self.page.click("#maint tr[data-maint='%s']" % self.p_cc2["id"])
+        text = self.page.inner_text("#dialog")
+        self.assertIn("printed since", text)
+        self.assertIn("heating and leveling included", text)
+        self.assertIn("Re-enter the screen's figure under Edit", text)
+
     def test_the_repeat_hints_show_and_show_it_opens_the_library(self):
         path = write(self.tmp.name, ".1.0.gcode", U1_GCODE)
         self.app.on_slice_started(); self.app.on_gcode_exported(path, "")

@@ -1739,7 +1739,9 @@
   function maintSource(m) {
     if (m.mode === "printer") return "From the printer's own total.";
     if (!m.base_set) return "Counted since " + dayText(m.base_at) + ". Enter the total from the printer screen under Edit.";
-    return hoursText(m.base_h, true) + " entered " + dayText(m.base_at) + ", plus " + hoursText(m.counted_h, true) + " printed since.";
+    return hoursText(m.base_h, true) + " entered " + dayText(m.base_at) + ", plus " + hoursText(m.counted_h, true) + " printed since." +
+      " Each print counts from start to end, heating and leveling included, so this runs a little ahead of the" +
+      " printer's screen. Re-enter the screen's figure under Edit now and then.";
   }
   function maintDialog(p) {
     if (!p) return;
