@@ -4126,6 +4126,20 @@ class PanelDialogTests(unittest.TestCase):
     def _sent(self, command):
         return [m for m in self.page.evaluate("window.__sent") if m.get("command") == command]
 
+    def test_the_tasks_table_fits_a_narrow_panel_with_long_task_names(self):
+        # 2026-12-31: a long due task pushed the Open button (the way to Done) out of a 340 px panel.
+        self.page.set_viewport_size({"width": 340, "height": 900})
+        state = json.loads(json.dumps(self.app.snapshot()))
+        for printer in (self.p_u1, self.p_cc2):
+            state["maintenance"][printer["id"]] = {"hours": 1956, "mode": "printer", "tasks": [
+                {"id": "t1", "name": "Deep clean the PEI plate with dish soap and warm water", "due": True, "text": "due now"}]}
+        self.page.evaluate("s => window.__recv(s)", state)
+        self.page.click("button[data-tab='upkeep']")
+        box = self.page.eval_on_selector("#maint", "e => e.getBoundingClientRect().right")
+        for right in self.page.eval_on_selector_all("#maint button[data-maint]", "bs => bs.map(b => b.getBoundingClientRect().right)"):
+            self.assertLessEqual(right, box + 0.5)
+        self.assertEqual(self.page.eval_on_selector("#maint td.grow", "e => e.title"), "Deep clean the PEI plate with dish soap and warm water")
+
     def test_the_repeat_hints_show_and_show_it_opens_the_library(self):
         path = write(self.tmp.name, ".1.0.gcode", U1_GCODE)
         self.app.on_slice_started(); self.app.on_gcode_exported(path, "")

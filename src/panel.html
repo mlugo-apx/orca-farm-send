@@ -53,6 +53,7 @@
   .store-table td { padding: 3px 0 0 8px; white-space: nowrap; }
   .store-table th:first-child, .store-table td:first-child { padding-left: 0; }
   .store-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .store-table td.grow { max-width: 0; width: 100%; }   /* takes the room left and cuts long text with an ellipsis */
   /* Status pills: a tinted fill and no border, so they never look like buttons. */
   .pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 0; color: var(--fs-soft); white-space: nowrap; font-weight: 600;
           background: var(--fs-line); }
@@ -1666,7 +1667,7 @@
       var m = state.maintenance[p.id], next = maintNext(m);
       var hint = m && m.mode === "counted" && !m.base_set ? " title='Counted from when Farm Send started counting. Open it to enter the total from the printer screen.'" : "";
       return "<tr><td class='file'>" + esc(p.name) + "</td><td class='num'" + hint + ">" + (m ? hoursText(m.hours) + (m.mode === "counted" && !m.base_set ? "*" : "") : "–") + "</td>" +
-             "<td class='file " + next.cls + "' title='" + esc(next.text) + "'>" + esc(next.text) + "</td>" +
+             "<td class='file grow " + next.cls + "' title='" + esc(next.text) + "'>" + esc(next.text) + "</td>" +
              failsCell(m) +
              "<td class='num'><button type='button' class='ghost' data-maint='" + esc(p.id) + "'>Open</button></td></tr>";
     }).join("");

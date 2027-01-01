@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: on the Maintenance tab, a long task name pushed the Failed column and the Open button off the side of the panel**, so there was no visible way to mark tasks done. The Next column now shrinks to the room left and cuts long names with "…"; hover for the full name.
+
 ## 0.6.11
 
 - **Fixed: a Centauri Carbon 2 card said "0m left" and "done" at the current time while the printer was still heating and leveling.** The CC2 reports 0 seconds left at that stage. Until a print is nearly done, Farm Send now uses the slicer's print time from the file name instead (the U1 cards already use the slicer's estimate), or shows no time rather than a wrong one.
