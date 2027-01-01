@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **Fixed: on the Maintenance tab, a long task name pushed the Failed column and the Open button off the side of the panel**, so there was no visible way to mark tasks done. The Next column now shrinks to the room left and cuts long names with "…"; hover for the full name.
+- **Maintenance tab: a cleaner Tasks table.** Each printer's row now shows how many tasks are waiting ("4 soon" in orange, "2 due" in red, "ok") and when the soonest one falls due ("in 1.8 d", or "3 d late"). Hover a row to see which tasks they are; click anywhere on the row to open the printer and mark them Done (×, Esc or a click outside closes it).
+- **Fixed: a long task name pushed the Failed column and the Open button off the side of the panel**, so there was no visible way to mark tasks done. The table now always fits the panel.
 
 ## 0.6.11
 

@@ -4126,19 +4126,38 @@ class PanelDialogTests(unittest.TestCase):
     def _sent(self, command):
         return [m for m in self.page.evaluate("window.__sent") if m.get("command") == command]
 
-    def test_the_tasks_table_fits_a_narrow_panel_with_long_task_names(self):
-        # 2026-12-31: a long due task pushed the Open button (the way to Done) out of a 340 px panel.
+    def test_the_tasks_table_fits_a_narrow_panel_and_opens_a_printer_on_click(self):
+        # 2026-12-31: a long task name pushed the Open button (the way to Done) out of a 340 px panel.
         self.page.set_viewport_size({"width": 340, "height": 900})
+        long = "Deep clean the PEI plate with dish soap and warm water, then rinse"
         state = json.loads(json.dumps(self.app.snapshot()))
-        for printer in (self.p_u1, self.p_cc2):
-            state["maintenance"][printer["id"]] = {"hours": 1956, "mode": "printer", "tasks": [
-                {"id": "t1", "name": "Deep clean the PEI plate with dish soap and warm water", "due": True, "text": "due now"}]}
+        state["maintenance"][self.p_u1["id"]] = {"hours": 710, "mode": "printer", "tasks": [
+            {"id": "a", "name": "Check the belt tension", "soon": True, "left_days": 1.8, "text": "due in 1.8 d"},
+            {"id": "b", "name": long, "soon": True, "left_days": 2.5, "text": "due in 2.5 d"},
+            {"id": "c", "name": "Clean the pogo pins", "left_days": 92, "text": "due in 92 d"}]}
+        state["maintenance"][self.p_cc2["id"]] = {"hours": 1956, "mode": "printer", "tasks": [
+            {"id": "d", "name": "Grease the rails", "due": True, "left_days": -3, "text": "overdue by 3 d"},
+            {"id": "e", "name": long, "due": True, "left_days": -1, "text": "overdue by 1 d"}]}
         self.page.evaluate("s => window.__recv(s)", state)
         self.page.click("button[data-tab='upkeep']")
-        box = self.page.eval_on_selector("#maint", "e => e.getBoundingClientRect().right")
-        for right in self.page.eval_on_selector_all("#maint button[data-maint]", "bs => bs.map(b => b.getBoundingClientRect().right)"):
-            self.assertLessEqual(right, box + 0.5)
-        self.assertEqual(self.page.eval_on_selector("#maint td.grow", "e => e.title"), "Deep clean the PEI plate with dish soap and warm water")
+        right = self.page.eval_on_selector("#maint", "e => e.getBoundingClientRect().right")
+        cells = self.page.eval_on_selector_all("#maint td", "cs => cs.map(c => c.getBoundingClientRect().right)")
+        self.assertTrue(cells and max(cells) <= right + 0.5, (max(cells), right))
+        u1 = "#maint tr[data-maint='%s']" % self.p_u1["id"]
+        cc2 = "#maint tr[data-maint='%s']" % self.p_cc2["id"]
+        self.assertEqual(self.page.inner_text(u1 + " td:nth-child(3)"), "2 soon")
+        self.assertEqual(self.page.inner_text(u1 + " td:nth-child(4)"), "in 1.8 d")
+        self.assertEqual(self.page.inner_text(cc2 + " td:nth-child(3)"), "2 due")
+        self.assertEqual(self.page.inner_text(cc2 + " td:nth-child(4)"), "3 d late")
+        tip = self.page.get_attribute(u1, "title")
+        self.assertIn("Check the belt tension (due in 1.8 d)", tip)
+        self.assertIn(long, tip)
+        self.assertNotIn("pogo", tip)
+        self.page.click(u1)
+        self.assertIn("U1 #1 maintenance", self.page.inner_text("#dialog"))
+        self.assertEqual(len(self.page.query_selector_all("#dialog button[data-done]")), 3)
+        self.page.keyboard.press("Escape")
+        self.assertEqual(self.page.inner_text("#dialog"), "")
 
     def test_the_repeat_hints_show_and_show_it_opens_the_library(self):
         path = write(self.tmp.name, ".1.0.gcode", U1_GCODE)
